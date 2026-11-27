@@ -1,0 +1,1069 @@
+#!/usr/bin/env python3
+"""EC bridge for the zsh.system-monitor bar widget.
+
+Talks to the notebook's embedded controller through the mailbox at I/O ports
+0x6C (selector) and 0x68 (command / response). That is the same interface the
+vendor's Windows Control Center 2.3.0.0 drives through its WTIOportDrv.sys port
+driver, and the command bytes below are taken from its ECManager.cs:
+
+    selector 0xDE, command in 0x68
+        1 / 2 / 3   set thermal mode (office / gaming / turbo)
+        17          read thermal mode
+        5           read power source (3 = adapter)
+        14 / 15     fan full speed on / off
+        16          read fan-full-speed state (1 = on, 2 = off)
+        10 / 11     charge-while-off (AOU) on / off
+        12          read AOU state (17 = on, 16 = off)
+        64 / 65     wireless charging on / off (write only: no read command)
+    selector 0xD5
+        24 / 25     CPU fan tachometer, low / high byte
+        22 / 23     GPU fan tachometer, low / high byte
+    selector 0xDD
+        32          CPU temperature, degrees C
+        35          GPU temperature, degrees C
+
+What it publishes, every interval, to /run/zsh-system-monitor/state (0644):
+
+    {"ts":..., "mode":2, "power":3, "fanfull":0, "aou":0,
+     "cpuFan":2301, "gpuFan":2321, "cpuTemp":59, "gpuTemp":48, "fanMode":"auto"}
+
+and the two fan lines the older reader published, so nothing regresses.
+
+Commands arrive as file names in a user-writable inbox. There is no content
+parsing and no shell: each name is looked up in a fixed table, so the only
+things that can be done are the nine hardware actions below.
+
+Two vendor interfaces are used, both decompiled from the same package:
+
+  * the EC mailbox above, for thermal/fan/power (ports, root only);
+  * the keyboard controller's vendor HID collection (VID 1A2C PID 1512, vendor
+    usage page 0xFF00, 64-byte report ID 0), for lighting, Win-key lock and
+    "keyboard light always on". mcucontrol.dll only ever talks to HID.DLL, and
+    its report layouts are:
+
+        report[0..1]  command (low, 0xC0 = set / 0xE0 = read / 0x00 for the
+                      0x0100 framing), e.g. 01 C0 light power, 03 C0 RGB,
+                      07 C0 win lock, 08 C0 keyboard light always-on,
+                      0A C0 four-area effects, 0B C0 four-area params,
+                      20 C0 reset
+        RGB payload:  [2]=zone [4]=effect|0x80 [5]=brightness [6]=brightness
+                      [7]=(orientation<<4)|speed [8..10]=r,g,b [11..13]=bg rgb
+        read reply:   [0..1]=03 E0 [2]=zone [4]=effect [5]=brightness
+                      [7]=(orientation<<4)|speed [8..10]=r,g,b
+
+Zones are 0..3 (keyboard, logo, left side, right side); effects are
+AlwaysOn 0, Clock 1, Wind 2, Wave 3, Breath 4, Jump 5, Rainbow 6, Flow 7.
+Win lock and "keyboard light always on" have no read command, so they are
+remembered rather than queried.
+
+This runs as root (the port needs it), so it does nothing else.
+"""
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+
+SEL = 0x6C
+CMD = 0x68
+
+UNLOCK_ENABLE = 0xDE
+UNLOCK_FANS = 0xD5
+UNLOCK_TEMP = 0xDD
+
+# Thermal modes as the vendor app numbers them.
+MODE_OFFICE, MODE_GAMING, MODE_TURBO = 1, 2, 3
+POWER_ADAPTER = 3
+
+# name -> (kind, argument). File-name protocol: no parsing, no arguments.
+COMMANDS = {
+    "mode-1": ("mode", MODE_OFFICE),
+    "mode-2": ("mode", MODE_GAMING),
+    "mode-3": ("mode", MODE_TURBO),
+    "fanfull-on": ("fanfull", True),
+    "fanfull-off": ("fanfull", False),
+    "aou-on": ("aou", True),
+    "aou-off": ("aou", False),
+    "wcharge-on": ("wcharge", True),
+    "wcharge-off": ("wcharge", False),
+    "oc-on": ("oc", True),
+    "oc-off": ("oc", False),
+    "winlock-on": ("winlock", True),
+    "winlock-off": ("winlock", False),
+    "kbdled-on": ("kbdled", True),
+    "kbdled-off": ("kbdled", False),
+    "light-on": ("light", True),
+    "light-off": ("light", False),
+    "light-reset": ("lightreset", True),
+}
+
+# The vendor's NvSetOC(0, 100000) / NvSetOC(1, 400000): +100 MHz core,
+# +400 MHz memory, expressed the way NVML takes them.
+OC_CORE_MHZ = 100
+OC_MEM_MHZ = 400
+
+
+class Nvml:
+    """GPU clock offsets through NVML -- the Linux side of the vendor's OC mode.
+
+    Everything is best-effort: a driver that will not take offsets (common on
+    laptop GPUs, or when persistence mode is off) simply reports unsupported and
+    the widget shows the toggle as unavailable instead of pretending.
+    """
+
+    def __init__(self):
+        self.lib = None
+        self.handle = None
+        try:
+            import ctypes
+
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                return
+            handle = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
+                return
+            lib.nvmlDeviceGetGpcClkVfOffset.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+            lib.nvmlDeviceGetMemClkVfOffset.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+            lib.nvmlDeviceSetGpcClkVfOffset.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.nvmlDeviceSetMemClkVfOffset.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            self.ctypes = ctypes
+            self.lib = lib
+            self.handle = handle
+        except Exception:
+            self.lib = None
+
+    def available(self):
+        return self.lib is not None
+
+    def offsets(self):
+        if not self.available():
+            return None
+        try:
+            c = self.ctypes
+            core, mem = c.c_int(0), c.c_int(0)
+            if self.lib.nvmlDeviceGetGpcClkVfOffset(self.handle, c.byref(core)) != 0:
+                return None
+            if self.lib.nvmlDeviceGetMemClkVfOffset(self.handle, c.byref(mem)) != 0:
+                return None
+            return {"core": core.value, "mem": mem.value}
+        except Exception:
+            return None
+
+    def set_offsets(self, core, mem):
+        if not self.available():
+            return False
+        try:
+            a = self.lib.nvmlDeviceSetGpcClkVfOffset(self.handle, int(core))
+            b = self.lib.nvmlDeviceSetMemClkVfOffset(self.handle, int(mem))
+            return a == 0 and b == 0
+        except Exception:
+            return False
+
+
+class Port:
+    """Byte access to the I/O port space (Linux /dev/port)."""
+
+    def __init__(self, path="/dev/port", settle=0.010):
+        self.path = path
+        self.settle = settle
+        self.fd = None
+
+    def open(self):
+        self.fd = os.open(self.path, os.O_RDWR)
+        return self
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def write(self, port, value):
+        os.lseek(self.fd, port, os.SEEK_SET)
+        os.write(self.fd, bytes([value & 0xFF]))
+        time.sleep(self.settle)
+
+    def read(self, port):
+        os.lseek(self.fd, port, os.SEEK_SET)
+        value = os.read(self.fd, 1)[0]
+        time.sleep(self.settle)
+        return value
+
+
+class Ec:
+    def __init__(self, port):
+        self.port = port
+
+    # -- low level -------------------------------------------------------
+
+    def _cmd(self, unlock, code):
+        self.port.write(SEL, unlock)
+        self.port.write(CMD, code)
+        return self.port.read(CMD)
+
+    def _cmd16(self, unlock, low, high):
+        lo = self._cmd(unlock, low)
+        hi = self._cmd(unlock, high)
+        return (hi << 8) + lo
+
+    # -- readings --------------------------------------------------------
+
+    def read_mode(self):
+        mode = self._cmd(UNLOCK_ENABLE, 17)
+        return mode if mode in (MODE_OFFICE, MODE_GAMING, MODE_TURBO) else None
+
+    def read_power(self):
+        return self._cmd(UNLOCK_ENABLE, 5)
+
+    def read_fanfull(self):
+        # 1 on, 2 off; anything else is not a state this firmware reports.
+        value = self._cmd(UNLOCK_ENABLE, 16)
+        return 1 if value == 1 else (0 if value == 2 else None)
+
+    def read_aou(self):
+        value = self._cmd(UNLOCK_ENABLE, 12)
+        return 1 if value == 17 else (0 if value == 16 else None)
+
+    def read_cpu_fan(self):
+        return self._cmd16(UNLOCK_FANS, 24, 25)
+
+    def read_gpu_fan(self):
+        return self._cmd16(UNLOCK_FANS, 22, 23)
+
+    def read_cpu_temp(self):
+        return self._cmd(UNLOCK_TEMP, 32)
+
+    def read_gpu_temp(self):
+        return self._cmd(UNLOCK_TEMP, 35)
+
+    def read_state(self):
+        return {
+            "mode": self.read_mode(),
+            "power": self.read_power(),
+            "fanfull": self.read_fanfull(),
+            "aou": self.read_aou(),
+            "cpuFan": self.read_cpu_fan(),
+            "gpuFan": self.read_gpu_fan(),
+            "cpuTemp": self.read_cpu_temp(),
+            "gpuTemp": self.read_gpu_temp(),
+        }
+
+    # -- actions ---------------------------------------------------------
+
+    def set_mode(self, mode, attempts=6):
+        """Set the thermal mode and read it back, the way the vendor app does."""
+        for _ in range(attempts):
+            self._cmd(UNLOCK_ENABLE, mode)
+            time.sleep(0.03)
+            if self.read_mode() == mode:
+                return True
+        return False
+
+    def set_fan_full(self, enabled, attempts=4):
+        for _ in range(attempts):
+            self._cmd(UNLOCK_ENABLE, 14 if enabled else 15)
+            time.sleep(0.03)
+            expected = 1 if enabled else 0
+            if self.read_fanfull() == expected:
+                return True
+        return False
+
+    def set_aou(self, enabled, attempts=4):
+        for _ in range(attempts):
+            self._cmd(UNLOCK_ENABLE, 10 if enabled else 11)
+            time.sleep(0.03)
+            expected = 1 if enabled else 0
+            if self.read_aou() == expected:
+                return True
+        return False
+
+    def set_wireless_charge(self, enabled):
+        # Write-only: the firmware exposes no read command, so this cannot be
+        # verified and is repeated like the vendor app does.
+        for _ in range(2):
+            self._cmd(UNLOCK_ENABLE, 64 if enabled else 65)
+            time.sleep(0.01)
+        return True
+
+
+def fan_mode_from_ec_ram(path="/sys/kernel/debug/ec/ec0/io"):
+    """EC 0x0A bit 5 is the cooling-mode latch (0x20 = maximum). Read only."""
+    try:
+        with open(path, "rb", buffering=0) as f:
+            f.seek(0x0A)
+            byte = f.read(1)[0]
+        return "max" if (byte // 32) % 2 else "auto"
+    except Exception:
+        return None
+
+
+def write_atomic(path, text, mode=0o644):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+class Lighting:
+    """The keyboard controller's vendor HID collection (lighting, win lock)."""
+
+    VID = 0x1A2C
+    PID = 0x1512
+    REPORT = 64
+    CMD_POWER, CMD_RGB, CMD_WINLOCK, CMD_KBD_LED = 0x01, 0x03, 0x07, 0x08
+    READ_FLAG = 0xE0
+    SET_FLAG = 0xC0
+
+    def __init__(self):
+        self.path = None
+        self.tried = False
+        self.blocked_until = 0.0
+        self.last_write = 0.0
+
+    def discover(self):
+        """The keyboard's vendor collection, found from its report descriptor.
+
+        Matching on VID/PID alone is not enough: this controller exposes four
+        hidraw nodes and sending a report to the wrong one blocks (or hits a
+        keyboard interface). The descriptor check is local sysfs, so the only
+        device I/O is the single probe on the node that has the vendor page.
+        """
+        if self.path:
+            return self.path
+        if self.blocked_until and time.time() < self.blocked_until:
+            return None
+        if self.tried:
+            return None
+        self.tried = True
+        import glob
+
+        candidates = []
+        for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+            try:
+                with open(os.path.join(node, "device", "uevent")) as f:
+                    uevent = f.read()
+            except OSError:
+                continue
+            if f"0000{self.VID:04X}:0000{self.PID:04X}" not in uevent.upper():
+                continue
+            try:
+                with open(os.path.join(node, "device", "report_descriptor"), "rb") as f:
+                    descriptor = f.read(4096)
+            except OSError:
+                continue
+            # Vendor page, and an output report of exactly our size with report
+            # ID 0. The other vendor collection on this controller is a 63-byte
+            # report with ID 4; writing to it blocks for seconds.
+            if b"\x06\x00\xff" not in descriptor:
+                continue
+            if (0, self.REPORT) not in Lighting.output_reports(descriptor):
+                continue
+            candidates.append("/dev/" + os.path.basename(node))
+        for dev in candidates:
+            if self._probe(dev):
+                self.path = dev
+                return dev
+        return None
+
+    @staticmethod
+    def output_reports(descriptor):
+        """(report id, bytes) for every Output main item in a HID descriptor."""
+        reports = set()
+        i = 0
+        report_size = report_count = report_id = 0
+        while i < len(descriptor):
+            prefix = descriptor[i]
+            i += 1
+            if prefix == 0xFE:                      # long item
+                if i + 1 >= len(descriptor):
+                    break
+                length = descriptor[i]
+                i += 2 + length
+                continue
+            size = [0, 1, 2, 4][prefix & 0x03]
+            kind = (prefix >> 2) & 0x03
+            tag = (prefix >> 4) & 0x0F
+            value = 0
+            for k in range(size):
+                if i + k < len(descriptor):
+                    value |= descriptor[i + k] << (8 * k)
+            i += size
+            if kind == 1:                           # global
+                if tag == 0x07:
+                    report_size = value
+                elif tag == 0x08:
+                    report_id = value
+                elif tag == 0x09:
+                    report_count = value
+            elif kind == 0 and tag == 0x09:         # main: Output
+                if report_size and report_count:
+                    reports.add((report_id, report_count * report_size // 8))
+        return reports
+
+    def _probe(self, dev):
+        try:
+            reply = self._request(dev, self._cmd(self.CMD_RGB, read=True, zone=0))
+        except OSError:
+            return False
+        return bool(reply) and reply[0] == self.CMD_RGB and reply[1] == self.READ_FLAG
+
+    def _cmd(self, command, read=False, zone=0, effect=0):
+        payload = bytearray(self.REPORT)
+        payload[0] = command
+        payload[1] = self.READ_FLAG if read else self.SET_FLAG
+        payload[2] = zone
+        payload[4] = effect
+        return payload
+
+    def _failed(self, exc):
+        """A wedged endpoint must not be hammered: back off for a minute.
+
+        The controller's interrupt-out endpoint stalls if it is written faster
+        than it drains, and a stalled endpoint answers every further write with
+        ETIMEDOUT. Backing off is what keeps a misbehaving firmware from turning
+        one bad write into a dead lighting interface.
+        """
+        import errno as _errno
+        if isinstance(exc, OSError) and exc.errno in (
+                _errno.ETIMEDOUT, _errno.EBUSY, _errno.EIO, _errno.EPIPE):
+            self.blocked_until = time.time() + 60
+            self.path = None
+            self.tried = False
+            print(f"ec-bridge: lighting endpoint stalled ({exc}); backing off 60 s",
+                  file=sys.stderr, flush=True)
+            return True
+        return False
+
+    def _pace(self):
+        # The firmware drains one report at a time; rushing it wedges it.
+        wait = self.last_write + 0.08 - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        self.last_write = time.time()
+
+    @staticmethod
+    def _request(dev, payload):
+        import select
+        import time
+
+        fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            os.write(fd, bytes(payload))
+            time.sleep(0.012)
+            if not select.select([fd], [], [], 0.15)[0]:
+                return None
+            return os.read(fd, 128)
+        finally:
+            os.close(fd)
+
+    def _send(self, payload):
+        """Send a report that has no reply (all the setters).
+
+        Reads wait for an input report; writes must not, or every set would
+        cost a full timeout and a click would feel slow.
+        """
+        dev = self.discover()
+        if not dev:
+            return False
+        self._pace()
+        try:
+            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                os.write(fd, bytes(payload))
+            finally:
+                os.close(fd)
+            return True
+        except OSError as exc:
+            self._failed(exc)
+            return False
+
+    # -- readings --------------------------------------------------------
+
+    def read_zone(self, zone, effect=0):
+        """Read one zone's values for a given effect slot.
+
+        The firmware stores brightness/RGB per (zone, effect) and its read reply
+        only echoes the effect that was asked for -- the *selected* effect is not
+        readable, which is why the caller passes the remembered one in.
+        """
+        dev = self.discover()
+        if not dev:
+            return None
+        try:
+            reply = self._request(dev, self._cmd(self.CMD_RGB, read=True, zone=zone, effect=effect))
+        except OSError as exc:
+            self._failed(exc)
+            return None
+        if not reply or len(reply) < 11 or reply[0] != self.CMD_RGB:
+            return None
+        if reply[2] != zone:          # 0xFF means the controller has no such zone
+            return None
+        return {
+            "zone": zone,
+            "effect": effect & 0x07,
+            "brightness": reply[5],
+            "speed": reply[7] & 0x0F,
+            "orientation": (reply[7] >> 4) & 0x01,
+            "r": reply[8], "g": reply[9], "b": reply[10],
+        }
+
+    def zones(self, effects=None):
+        effects = effects or {}
+        found = []
+        for zone in range(4):
+            state = self.read_zone(zone, effects.get(zone, 0))
+            if state is not None:
+                found.append(state)
+        return found
+
+    # -- actions ---------------------------------------------------------
+
+    def power(self, zone, on):
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_POWER
+        payload[1] = self.SET_FLAG
+        payload[2] = zone
+        payload[3] = 1 if on else 0
+        return self._send(payload)
+
+    def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b, need_power=True):
+        if need_power and not self.power(zone, True):
+            return False
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_RGB
+        payload[1] = self.SET_FLAG
+        payload[2] = zone
+        payload[4] = (effect & 0x0F) | 0x80
+        payload[5] = brightness
+        payload[6] = brightness
+        payload[7] = ((orientation & 0x01) << 4) | (speed & 0x0F)
+        payload[8], payload[9], payload[10] = r, g, b
+        return self._send(payload)
+
+    def win_lock(self, on):
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_WINLOCK
+        payload[1] = self.SET_FLAG
+        payload[2] = 1 if on else 0
+        return self._send(payload)
+
+    def keyboard_led_always_on(self, minutes):
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_KBD_LED
+        payload[1] = self.SET_FLAG
+        payload[2] = minutes & 0xFF
+        payload[3] = (minutes >> 8) & 0xFF
+        return self._send(payload)
+
+    def reset(self):
+        payload = bytearray(self.REPORT)
+        payload[0] = 0x20
+        payload[1] = self.SET_FLAG
+        payload[2] = 0xFF
+        payload[3] = 0xFF
+        return self._send(payload)
+
+
+# lighting request files carry values, so the JSON below is validated field by
+# field and range by range before any of it reaches the controller.
+LIGHT_FIELDS = {"zone", "effect", "brightness", "speed", "orientation",
+                "r", "g", "b", "on", "all"}
+LIGHT_RANGES = {"zone": (0, 3), "effect": (0, 7), "brightness": (0, 255),
+                "speed": (0, 15), "orientation": (0, 1),
+                "r": (0, 255), "g": (0, 255), "b": (0, 255)}
+
+
+def parse_light_request(raw):
+    try:
+        req = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(req, dict) or set(req) - LIGHT_FIELDS:
+        return None
+    for key, (low, high) in LIGHT_RANGES.items():
+        if key in req:
+            value = req[key]
+            if not isinstance(value, int) or isinstance(value, bool):
+                return None
+            if value < low or value > high:
+                return None
+    if "on" in req and not isinstance(req["on"], bool):
+        return None
+    if "all" in req and not isinstance(req["all"], bool):
+        return None
+    return req
+
+
+class Bridge:
+    def __init__(self, ec, state_dir, inbox, interval, ec_ram="/sys/kernel/debug/ec/ec0/io",
+                 nvml=None, light=None):
+        self.ec = ec
+        self.state_dir = state_dir
+        self.inbox = inbox
+        self.interval = interval
+        self.ec_ram = ec_ram
+        self.nvml = nvml if nvml is not None else Nvml()
+        self.light = light if light is not None else Lighting()
+        self.last = {}
+        self.wcharge_path = os.path.join(state_dir, "wcharge")
+        self.winlock_path = os.path.join(state_dir, "winlock")
+        self.kbdled_path = os.path.join(state_dir, "kbdled")
+        self.light_zones = []
+        self.polls = 0
+        # If this file exists, lighting is left alone entirely. It is the
+        # documented escape hatch for a controller that misbehaves.
+        self.lighting_off_path = os.path.join(state_dir, "lighting-off")
+        self.effects_path = os.path.join(state_dir, "light-effects.json")
+        self.light_effects = self.load_effects()
+
+    def load_effects(self):
+        """zone -> selected effect. The firmware cannot report it, so it is kept
+        here the way the vendor app keeps it in its own config file."""
+        try:
+            with open(self.effects_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return {}
+        effects = {}
+        if isinstance(data, dict):
+            for key, value in data.items():
+                try:
+                    zone = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= zone <= 3 and isinstance(value, int) and not isinstance(value, bool) \
+                        and 0 <= value <= 7:
+                    effects[zone] = value
+        return effects
+
+    def save_effects(self):
+        try:
+            write_atomic(self.effects_path,
+                         json.dumps(self.light_effects, separators=(",", ":")) + "\n")
+        except Exception:
+            pass
+
+    def remembered(self, path):
+        try:
+            with open(path) as f:
+                value = f.read(1)
+            return 1 if value == "1" else 0
+        except Exception:
+            return None
+
+    def remembered_wcharge(self):
+        return self.remembered(self.wcharge_path)
+
+    def publish(self):
+        try:
+            state = self.ec.read_state()
+            state["fanMode"] = fan_mode_from_ec_ram(self.ec_ram)
+            state["oc"] = self.nvml.offsets()
+            state["wcharge"] = self.remembered_wcharge()
+            # Four HID round trips cost a couple of hundred milliseconds, so the
+            # lighting state is refreshed every few polls rather than each one.
+            self.polls += 1
+            if os.path.exists(self.lighting_off_path):
+                self.light_zones = []
+            elif not self.light_zones or self.polls % 6 == 1:
+                self.light_zones = self.light.zones(self.light_effects)
+            state["lighting"] = {
+                "zones": self.light_zones,
+                "winlock": self.remembered(self.winlock_path),
+                "kbdled": self.remembered(self.kbdled_path),
+            }
+            state["ts"] = int(time.time())
+            self.last = state
+        except Exception as exc:  # a busy EC must not kill the loop
+            print(f"ec-bridge: read failed: {exc}", file=sys.stderr, flush=True)
+            if not self.last:
+                return
+            state = dict(self.last)
+            state["ts"] = int(time.time())
+            state["stale"] = True
+        text = json.dumps(state, separators=(",", ":")) + "\n"
+        write_atomic(os.path.join(self.state_dir, "state"), text)
+        # The pair of fan lines the earlier reader published, kept for anything
+        # still reading them.
+        cpu, gpu = state.get("cpuFan"), state.get("gpuFan")
+        mode = state.get("fanMode") or "auto"
+        lines = f"{cpu if cpu is not None else 'na'} {mode}\n{gpu if gpu is not None else 'na'} {mode}\n"
+        write_atomic(os.path.join(self.state_dir, "fan"), lines)
+
+    def drain_inbox(self):
+        acted = False
+        try:
+            names = sorted(os.listdir(self.inbox))
+        except FileNotFoundError:
+            return acted
+        except Exception as exc:
+            print(f"ec-bridge: inbox unreadable: {exc}", file=sys.stderr, flush=True)
+            return acted
+        for name in names:
+            path = os.path.join(self.inbox, name)
+            if name.startswith("."):
+                continue
+            if name == "light.json":
+                self.apply_light_request(path)
+                acted = True
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+            action = COMMANDS.get(name)
+            if action is None:
+                # Unknown names are dropped, not executed: the protocol is the
+                # table above and nothing else.
+                print(f"ec-bridge: ignoring unknown command {name!r}", file=sys.stderr, flush=True)
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+            kind, value = action
+            try:
+                if kind == "mode":
+                    ok = self.ec.set_mode(value)
+                elif kind == "fanfull":
+                    ok = self.ec.set_fan_full(value)
+                elif kind == "aou":
+                    ok = self.ec.set_aou(value)
+                elif kind == "oc":
+                    ok = self.nvml.set_offsets(
+                        OC_CORE_MHZ if value else 0, OC_MEM_MHZ if value else 0)
+                elif kind == "winlock":
+                    ok = self.light.win_lock(value)
+                    if ok:
+                        write_atomic(self.winlock_path, "1\n" if value else "0\n")
+                elif kind == "kbdled":
+                    # The vendor app sends 0 for "always on" and 30 for the
+                    # default 30-second timeout.
+                    ok = self.light.keyboard_led_always_on(0 if value else 30)
+                    if ok:
+                        write_atomic(self.kbdled_path, "1\n" if value else "0\n")
+                elif kind == "light":
+                    ok = all(self.light.power(zone, value) for zone in range(4))
+                    self.light_zones = []
+                elif kind == "lightreset":
+                    ok = self.light.reset()
+                    self.light_zones = []
+                else:
+                    ok = self.ec.set_wireless_charge(value)
+                    if ok:
+                        # No read command exists, so remember what was asked for.
+                        try:
+                            write_atomic(self.wcharge_path, "1\n" if value else "0\n")
+                        except Exception:
+                            pass
+                acted = True
+                if not ok:
+                    print(f"ec-bridge: {name} did not take effect", file=sys.stderr, flush=True)
+            except Exception as exc:
+                print(f"ec-bridge: {name} failed: {exc}", file=sys.stderr, flush=True)
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        return acted
+
+    def apply_light_request(self, path):
+        if os.path.exists(self.lighting_off_path):
+            print("ec-bridge: lighting disabled by lighting-off marker; request ignored",
+                  file=sys.stderr, flush=True)
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = f.read(2048)
+        except OSError as exc:
+            print(f"ec-bridge: light request unreadable: {exc}", file=sys.stderr, flush=True)
+            return
+        req = parse_light_request(raw)
+        if req is None:
+            print("ec-bridge: light request rejected", file=sys.stderr, flush=True)
+            return
+        zones = [0, 1, 2, 3] if req.get("all") else [req.get("zone", 0)]
+        if "effect" in req:
+            for zone in zones:
+                self.light_effects[zone] = req["effect"]
+            self.save_effects()
+        if req.get("on") is False:
+            for zone in zones:
+                self.light.power(zone, False)
+            self.light_zones = []
+            return
+        for zone in zones:
+            current = self.light.read_zone(zone, self.light_effects.get(zone, 0)) or {}
+            self.light.set_zone(
+                zone,
+                req.get("effect", current.get("effect", 0)),
+                req.get("brightness", current.get("brightness", 128)),
+                req.get("speed", current.get("speed", 3)),
+                req.get("orientation", current.get("orientation", 0)),
+                req.get("r", current.get("r", 255)),
+                req.get("g", current.get("g", 255)),
+                req.get("b", current.get("b", 255)),
+                need_power=current == {},
+            )
+        # Re-read just these zones and merge them in, so the next publish shows
+        # the new selection without another four-zone sweep.
+        merged = {state["zone"]: state for state in self.light_zones}
+        for zone in zones:
+            state = self.light.read_zone(zone, self.light_effects.get(zone, 0))
+            if state is not None:
+                merged[zone] = state
+        self.light_zones = [merged[key] for key in sorted(merged)]
+
+    def run(self, stop=None):
+        # The inbox is checked often (a click should feel immediate) while the
+        # published state keeps its own, slower cadence.
+        os.makedirs(self.state_dir, exist_ok=True)
+        step = 0.2
+        publish_every = max(1, int(round(self.interval / step)))
+        ticks = 0
+        while not (stop and stop["stopped"]):
+            acted = self.drain_inbox()
+            if acted or ticks % publish_every == 0:
+                self.publish()
+                ticks = 0
+            ticks += 1
+            time.sleep(step)
+        return True
+
+
+def self_test():
+    class FakePort:
+        """Records writes and answers reads from a register file."""
+
+        def __init__(self):
+            self.writes = []
+            self.mem = {"mode": 2}
+
+        def write(self, port, value):
+            self.writes.append((port, value))
+            if port == CMD:
+                # The firmware answers the command that was just written, and a
+                # mode set sticks so the read-back in set_mode() succeeds.
+                self.last_cmd = value
+                if value in (1, 2, 3):
+                    self.mem["mode"] = value
+
+        def read(self, port):
+            answers = {17: self.mem.get("mode", 2), 5: 3, 16: 2, 12: 16,
+                       24: 0x0D, 25: 0x09, 22: 0x0E, 23: 0x09, 32: 59, 35: 48}
+            return answers.get(getattr(self, "last_cmd", 0), 0)
+
+        def close(self):
+            pass
+
+    def check(cond, what):
+        if not cond:
+            print("ec-bridge self-test failed: " + what, file=sys.stderr)
+            sys.exit(1)
+
+    port = FakePort()
+    ec = Ec(port)
+
+    state = ec.read_state()
+    check(state["mode"] == 2, "thermal mode read")
+    check(state["power"] == 3, "power read")
+    check(state["fanfull"] == 0, "fan-full read (2 means off)")
+    check(state["aou"] == 0, "aou read (16 means off)")
+    check(state["cpuTemp"] == 59 and state["gpuTemp"] == 48, "temperature reads")
+
+    # Commands are (selector, value) pairs on 0x6C then 0x68.
+    check(port.writes[0] == (SEL, UNLOCK_ENABLE), "selector written first")
+    check(port.writes[1] == (CMD, 17), "command written second")
+
+    # Fan 16-bit assembly: low byte first, then high byte.
+    port.writes.clear()
+    check(ec.read_cpu_fan() == (0x09 << 8) + 0x0D, "cpu fan assembled low/high")
+    check(port.writes[0] == (SEL, UNLOCK_FANS) and port.writes[1] == (CMD, 24),
+          "cpu fan low byte command")
+    check(port.writes[2] == (SEL, UNLOCK_FANS) and port.writes[3] == (CMD, 25),
+          "cpu fan high byte command")
+
+    # Whitelist: unknown names are not executed.
+    check("mode-9" not in COMMANDS and "rm-rf" not in COMMANDS, "unknown commands are absent")
+    check(COMMANDS["fanfull-on"] == ("fanfull", True), "fan-full mapping")
+    check(COMMANDS["oc-on"] == ("oc", True) and COMMANDS["oc-off"] == ("oc", False), "oc mapping")
+    check(COMMANDS["winlock-on"] == ("winlock", True), "win lock mapping")
+    check(COMMANDS["kbdled-on"] == ("kbdled", True), "keyboard light mapping")
+    check(COMMANDS["light-off"] == ("light", False), "light power mapping")
+
+    # Inbox handling: a known name is consumed, an unknown one is dropped.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        inbox = os.path.join(tmp, "cmd")
+        os.makedirs(inbox)
+        open(os.path.join(inbox, "mode-1"), "w").close()
+        open(os.path.join(inbox, "evil"), "w").close()
+        class StubLight:
+            def __init__(self):
+                self.set_calls = []
+                self.power_calls = []
+                self.reset_calls = 0
+
+            def zones(self, effects=None):
+                effects = effects or {}
+                return [{"zone": 0, "effect": effects.get(0, 0), "brightness": 128,
+                         "speed": 3, "orientation": 0, "r": 255, "g": 186, "b": 0}]
+
+            def read_zone(self, zone, effect=0):
+                return {"zone": zone, "effect": effect, "brightness": 128, "speed": 3,
+                        "orientation": 0, "r": 255, "g": 186, "b": 0}
+
+            def power(self, zone, on):
+                self.power_calls.append((zone, on))
+                return True
+
+            def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b,
+                         need_power=True):
+                self.set_calls.append((zone, effect, brightness, speed, orientation, r, g, b))
+                return True
+
+            def win_lock(self, on):
+                return True
+
+            def keyboard_led_always_on(self, minutes):
+                return True
+
+            def reset(self):
+                self.reset_calls += 1
+                return True
+
+        class StubNvml:
+            def __init__(self):
+                self.set_calls = []
+
+            def available(self):
+                return True
+
+            def offsets(self):
+                return {"core": 0, "mem": 0}
+
+            def set_offsets(self, core, mem):
+                self.set_calls.append((core, mem))
+                return True
+
+        nvml = StubNvml()
+        light = StubLight()
+        bridge = Bridge(ec, tmp, inbox, 1.0, ec_ram="/nonexistent", nvml=nvml, light=light)
+        port.writes.clear()
+        bridge.drain_inbox()
+        check(os.listdir(inbox) == [], "inbox drained")
+        check(any(w == (CMD, 1) for w in port.writes), "mode-1 wrote the mode")
+        bridge.publish()
+        with open(os.path.join(tmp, "state")) as f:
+            published = json.load(f)
+        check(published["mode"] == 1 and published["cpuFan"] == (0x09 << 8) + 0x0D,
+              "state published after the mode-1 command")
+        check(published["fanMode"] is None, "missing EC RAM leaves the fan mode unknown")
+        check(published["oc"] == {"core": 0, "mem": 0}, "GPU offsets are published")
+        check(published["wcharge"] is None, "unset wireless charge is unknown")
+        check(published["lighting"]["zones"][0]["r"] == 255, "zone state is published")
+        check(published["lighting"]["zones"][0]["effect"] == 0, "no effect selected yet")
+        check(published["lighting"]["winlock"] is None, "unset win lock is unknown")
+
+        # Lighting requests are validated field by field before they reach HID.
+        check(parse_light_request('{"zone":0,"r":255,"g":0,"b":0}') is not None,
+              "a valid light request parses")
+        check(parse_light_request('{"zone":9}') is None, "out-of-range zone rejected")
+        check(parse_light_request('{"zone":0,"brightness":300}') is None,
+              "out-of-range brightness rejected")
+        check(parse_light_request('{"zone":0,"wat":1}') is None, "unknown key rejected")
+        check(parse_light_request('{"zone":true}') is None, "a boolean is not a zone")
+        check(parse_light_request('{"zone":0,"r":1,"g":2,"b":3,"on":true}') is not None,
+              "an explicit on flag is accepted")
+
+        with open(os.path.join(inbox, "light.json"), "w") as f:
+            f.write('{"zone":2,"effect":6,"brightness":200,"r":10,"g":20,"b":30}')
+        bridge.drain_inbox()
+        check(light.set_calls and light.set_calls[0][:3] == (2, 6, 200),
+              "a light request reached the controller call")
+        check(os.listdir(inbox) == [], "the light request file was consumed")
+        # The firmware cannot report the selected effect, so it is remembered
+        # per zone and persisted, the way the vendor app keeps it in config.
+        check(bridge.light_effects == {2: 6}, "the selected effect is remembered")
+        with open(os.path.join(tmp, "light-effects.json")) as f:
+            check(json.load(f) == {"2": 6}, "the effect selection is persisted")
+        check(light.set_calls[0][1] == 6, "the request's effect reached the controller")
+
+        with open(os.path.join(inbox, "light.json"), "w") as f:
+            f.write('{"zone":0,"brightness":9999}')
+        light.set_calls.clear()
+        bridge.drain_inbox()
+        check(light.set_calls == [], "an invalid light request was ignored")
+
+        open(os.path.join(inbox, "winlock-on"), "w").close()
+        open(os.path.join(inbox, "kbdled-on"), "w").close()
+        open(os.path.join(inbox, "light-reset"), "w").close()
+        bridge.drain_inbox()
+        with open(os.path.join(tmp, "winlock")) as f:
+            check(f.read().strip() == "1", "win lock was remembered")
+        with open(os.path.join(tmp, "kbdled")) as f:
+            check(f.read().strip() == "1", "keyboard light always-on was remembered")
+        check(light.reset_calls == 1, "light-reset reached the controller")
+
+        # OC and wireless charge: one writes NVML offsets, the other remembers
+        # what it was told because the firmware cannot be read back.
+        for name in ("oc-on", "wcharge-on"):
+            open(os.path.join(inbox, name), "w").close()
+        bridge.drain_inbox()
+        check(nvml.set_calls == [(OC_CORE_MHZ, OC_MEM_MHZ)], "oc-on set the offsets")
+        with open(os.path.join(tmp, "wcharge")) as f:
+            check(f.read().strip() == "1", "wcharge-on was remembered")
+        bridge.publish()
+        with open(os.path.join(tmp, "state")) as f:
+            after = json.load(f)
+        check(after["wcharge"] == 1, "the remembered wireless charge is published")
+
+        for name in ("oc-off", "wcharge-off"):
+            open(os.path.join(inbox, name), "w").close()
+        bridge.drain_inbox()
+        check(nvml.set_calls[-1] == (0, 0), "oc-off cleared the offsets")
+        with open(os.path.join(tmp, "wcharge")) as f:
+            check(f.read().strip() == "0", "wcharge-off was remembered")
+        with open(os.path.join(tmp, "fan")) as f:
+            check(len(f.read().splitlines()) == 2, "two fan lines published")
+
+    print("ec-bridge self-test ok")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="EC bridge for the system monitor widget")
+    parser.add_argument("--interval", type=float, default=1.5, help="seconds between readings")
+    parser.add_argument("--state-dir", default="/run/zsh-system-monitor")
+    parser.add_argument("--inbox", default=os.environ.get("EC_BRIDGE_INBOX", ""),
+                        help="directory whose file names are commands")
+    parser.add_argument("--ec-ram", default="/sys/kernel/debug/ec/ec0/io")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        self_test()
+        return 0
+
+    if not args.inbox:
+        parser.error("--inbox is required")
+    if args.interval < 0.2:
+        parser.error("--interval must be at least 0.2 seconds")
+
+    stop = {"stopped": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(stopped=True))
+    signal.signal(signal.SIGINT, lambda *_: stop.update(stopped=True))
+
+    port = Port().open()
+    try:
+        Bridge(Ec(port), args.state_dir, args.inbox, args.interval, args.ec_ram).run(stop)
+    finally:
+        port.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

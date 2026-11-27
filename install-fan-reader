@@ -1,0 +1,117 @@
+#!/bin/bash
+
+# Install (or remove) the EC bridge this widget needs for fan speeds and the
+# vendor control-center features (thermal modes, fan full speed, charge-while-off).
+#
+# Run it as root from your own account:
+#   sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader
+#   sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader --uninstall
+#
+# What it changes, and nothing else:
+#   /usr/local/libexec/zsh-system-monitor/ec-bridge           0755
+#   /etc/systemd/system/zsh-system-monitor-fan.service       0644
+#   /run/zsh-system-monitor/state                           0644, rewritten every 1.5 s
+#   /run/zsh-system-monitor/fan                             0644, same data, older format
+#
+# The service runs as root because the EC mailbox is on I/O ports. It reads
+# state and performs a fixed table of nine actions; the widget asks for an
+# action by dropping a file name in a user-owned inbox, so there is no sudoers
+# rule and no password prompt at click time.
+
+set -euo pipefail
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+helper_dst=/usr/local/libexec/zsh-system-monitor/ec-bridge
+unit_name=zsh-system-monitor-fan.service
+unit_dst=/etc/systemd/system/$unit_name
+state_dir=/run/zsh-system-monitor
+legacy_sudoers=/etc/sudoers.d/zsh-system-monitor
+
+[[ ${EUID:-$(id -u)} -eq 0 ]] || {
+  echo "install-fan-reader: run this with sudo" >&2
+  exit 1
+}
+
+stop_service() {
+  systemctl disable --now "$unit_name" 2>/dev/null || true
+}
+
+if [[ ${1:-} == --uninstall ]]; then
+  stop_service
+  rm -f "$unit_dst" \
+        "$helper_dst" \
+        /usr/local/libexec/zsh-system-monitor/ec-fan-rpm \
+        "$legacy_sudoers"
+  rmdir "$(dirname -- "$helper_dst")" 2>/dev/null || true
+  rm -rf "$state_dir" 2>/dev/null || true
+  systemctl daemon-reload 2>/dev/null || true
+  echo "Removed the EC bridge service and $helper_dst"
+  echo "The widget falls back to 'no fan sensor' for the fan rows."
+  exit 0
+fi
+
+user=${SUDO_USER:-}
+case $user in
+  "" | root | PKEXEC*)
+    echo "install-fan-reader: run it with sudo from your own account, not as root directly" >&2
+    exit 1
+    ;;
+esac
+
+uid=$(id -u "$user")
+source_dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+bridge_src="$source_dir/ec-bridge"
+[[ -f $bridge_src ]] || {
+  echo "install-fan-reader: $bridge_src is missing" >&2
+  exit 1
+}
+
+install -d -o root -g root -m 0755 "$(dirname -- "$helper_dst")"
+install -o root -g root -m 0755 -- "$bridge_src" "$helper_dst"
+install -d -o root -g root -m 0755 "$state_dir"
+
+inbox="/run/user/$uid/zsh-system-monitor/cmd"
+install -d -o "$user" -g "$(id -gn "$user")" -m 0700 "/run/user/$uid/zsh-system-monitor" "$inbox"
+
+cat > "$unit_dst" <<UNIT
+[Unit]
+Description=EC bridge for the Omarchy system monitor bar widget
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=$helper_dst --interval 1.5 --state-dir $state_dir --inbox $inbox
+Restart=always
+RestartSec=2
+# It only touches the EC mailbox and its own state directory.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+chmod 0644 "$unit_dst"
+
+# The earlier designs granted a NOPASSWD sudo command and ran a fan-only
+# publisher; the bridge replaces both.
+rm -f "$legacy_sudoers" /usr/local/libexec/zsh-system-monitor/ec-fan-rpm
+
+systemctl daemon-reload
+systemctl enable --now "$unit_name" >/dev/null
+# `enable --now` leaves an already-running unit alone, so an upgrade would keep
+# the old process running; restart it explicitly.
+systemctl restart "$unit_name"
+
+echo "Installed $helper_dst"
+echo "Started $unit_name (publishes $state_dir/state every 1.5 s)"
+echo "Inbox for actions: $inbox"
+echo -n "Reading now: "
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if reading=$(head -c 512 "$state_dir/state" 2>/dev/null) && [[ -n $reading ]]; then
+    echo "$reading"
+    exit 0
+  fi
+  sleep 0.5
+done
+echo "nothing published yet -- check 'systemctl status $unit_name' and 'journalctl -u $unit_name'"
+exit 1

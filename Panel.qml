@@ -1,0 +1,1390 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Model.js" as Model
+
+// Bar readout for the machine: CPU and GPU usage and temperature at a glance,
+// with the full picture (fan speed, video memory, power draw, load) one click
+// away in the panel. Figures a machine cannot report are left out rather than
+// drawn as zero, which is why every row here is bound to a null check.
+//
+// The mark is a WidgetButton with its own two-group layout instead of the
+// built-in label, so each group keeps its glyph beside its own numbers.
+Panel {
+  id: root
+  moduleName: "zsh.system-monitor"
+  ipcTarget: "zsh.system-monitor"
+  // manageIpc: false so this panel can own the single IPC handler for the
+  // target, which is also where the refresh method lives.
+  manageIpc: false
+
+  property var stats: ({})
+  property bool sampled: false
+  property bool readFailed: false
+  property bool queued: false
+  property string lastPayload: ""
+
+  readonly property string scriptPath: decodePath(Qt.resolvedUrl("sysstat"))
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool vertical: bar ? bar.vertical : false
+
+  readonly property int pollSeconds: Math.max(1, Math.round(Number(setting("refreshIntervalSec", 3))))
+  // One poll costs an nvidia-smi call, so the bar reads every few seconds and
+  // only the open panel, which someone is actually looking at, reads twice as
+  // often.
+  readonly property int pollInterval: opened ? Math.max(600, pollSeconds * 500) : pollSeconds * 1000
+
+  readonly property string barFigures: {
+    var v = String(setting("barFigures", "both"))
+    return v === "usage" || v === "temperature" ? v : "both"
+  }
+  readonly property bool barUsage: barFigures !== "temperature"
+  readonly property bool barTemperature: barFigures !== "usage"
+
+  readonly property var cpu: stats && stats.cpu ? stats.cpu : null
+  readonly property var gpu: stats && stats.gpu ? stats.gpu : null
+  readonly property var fan: stats && stats.fan ? stats.fan : null
+  readonly property var fan2: stats && stats.fan2 ? stats.fan2 : null
+  // The vendor control-center state from the root EC bridge, when it is run.
+  readonly property var ec: stats && stats.ec ? stats.ec : null
+  readonly property var battery: stats && stats.battery ? stats.battery : null
+  readonly property var lighting: root.ec && root.ec.lighting ? root.ec.lighting : null
+  readonly property var lightZones: root.lighting ? root.lighting.zones : []
+  property int lightZone: 0
+
+  // The lighting values of the zone the user is editing, if the controller
+  // reported them.
+  readonly property var lightCurrent: {
+    for (var i = 0; i < lightZones.length; i++)
+      if (lightZones[i].zone === lightZone) return lightZones[i]
+    return null
+  }
+  readonly property var display: stats && stats.display ? stats.display : null
+  // 0 standard, 1 eye shield, 2 night — derived from the night-light temperature.
+  readonly property int displayMode: {
+    var t = root.display && root.display.temperature !== null ? root.display.temperature : 0
+    if (t === 0 || t >= 6000) return 0
+    return t >= 4500 ? 1 : 2
+  }
+  readonly property bool ecWritable: !!(root.ec && root.ec.mode !== null)
+  // The fan tachometer is in the EC and nothing could read it yet.
+  readonly property bool ecFan: !!(stats && stats.ecFan === true)
+  // The sudo-granted EC reader this plugin's installer puts in place.
+  readonly property bool ecReader: !!(stats && stats.ecReader === true)
+  readonly property string installerPath: decodePath(Qt.resolvedUrl("install-fan-reader"))
+  readonly property string ecCommandPath: decodePath(Qt.resolvedUrl("ec-command"))
+  readonly property string displayModePath: decodePath(Qt.resolvedUrl("display-mode"))
+  readonly property string lightSetPath: decodePath(Qt.resolvedUrl("light-set"))
+
+  function setLight(effect, brightness, r, g, b) {
+    if (lightProc.running) return
+    lightProc.command = ["bash", lightSetPath, String(lightZone), String(effect),
+      String(brightness), String(r), String(g), String(b), "3"]
+    lightProc.running = true
+    root.refreshBurst()
+  }
+
+  function lightOff() {
+    if (lightProc.running) return
+    lightProc.command = ["bash", lightSetPath, "off", String(lightZone)]
+    lightProc.running = true
+    root.refreshBurst()
+  }
+
+  function setDisplayMode(mode) {
+    displayProc.command = ["bash", displayModePath, mode]
+    displayProc.running = true
+  }
+
+  function screenOff() {
+    let p = screenOffProc
+    if (p.running) return
+    p.command = ["hyprctl", "dispatch", "dpms", "off"]
+    p.running = true
+  }
+
+  // Actions go to the root bridge as a file name in the user's inbox; nothing
+  // here runs as root and there is no password prompt.
+  function sendEcCommand(name) {
+    if (ecCmdProc.running) return
+    ecCmdProc.command = ["bash", ecCommandPath, name]
+    ecCmdProc.running = true
+    root.refreshBurst()
+  }
+
+  function setThermalMode(mode) {
+    if (!root.ecWritable) return
+    if (mode === 3 && root.ec && root.ec.power !== 3) return
+    sendEcCommand("mode-" + mode)
+  }
+
+  function toggleFanFull() {
+    if (!root.ec) return
+    sendEcCommand(root.ec.fanfull ? "fanfull-off" : "fanfull-on")
+  }
+
+  function toggleAou() {
+    if (!root.ec) return
+    sendEcCommand(root.ec.aou ? "aou-off" : "aou-on")
+  }
+  readonly property var memory: stats && stats.memory ? stats.memory : null
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  // ------------------------------------------------------------ formatting
+
+  function decodePath(url) {
+    var path = String(url || "")
+    if (path.indexOf("file://") === 0) path = path.substring(7)
+    try {
+      path = decodeURIComponent(path)
+    } catch (e) {
+    }
+    return path
+  }
+
+  function percent(value) {
+    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + "%"
+  }
+
+  function degree(value) {
+    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + "\u00B0"
+  }
+
+  function celsius(value) {
+    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + " \u00B0C"
+  }
+
+  function watts(value) {
+    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 1) + " W"
+  }
+
+  function megabytes(value) {
+    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + " MB"
+  }
+
+  function numbered(value, decimals) {
+    return Commons.I18n.formatNumber(value, decimals)
+  }
+
+  // A meter needs a 0..1 fill; a missing reading draws nothing.
+  function fill(value, max) {
+    return Model.fraction(value, max)
+  }
+
+  // Hot fills go urgent, warm ones stay in the foreground: the same rule the
+  // shell uses for its own meters, without inventing a second palette.
+  function heatColor(value, warm, hot) {
+    return Model.level(value, warm, hot) >= 2 ? root.urgent : root.foreground
+  }
+
+  function loadText() {
+    var load = root.cpu && root.cpu.load ? root.cpu.load : []
+    var parts = []
+    for (var i = 0; i < load.length; i++) parts.push(numbered(load[i], 2))
+    return parts.join("  ")
+  }
+
+  function vramText() {
+    if (!root.gpu || root.gpu.vramUsed === null || root.gpu.vramTotal === null) return ""
+    var _lang = strings.language
+    return strings.t("values.megabytesOf")
+      .arg(numbered(root.gpu.vramUsed, 0))
+      .arg(numbered(root.gpu.vramTotal, 0))
+  }
+
+  // "2240 转/分", plus the cooling mode when the source knows it.
+  function fanText(f) {
+    if (!f || f.rpm === null || f.rpm === undefined) return ""
+    var _lang = strings.language
+    var text = strings.t("values.rpm").arg(numbered(f.rpm, 0))
+    if (f.mode === "max") text += " \u00B7 " + strings.t("panel.fanMax")
+    else if (f.mode === "auto") text += " \u00B7 " + strings.t("panel.fanAuto")
+    return text
+  }
+
+  function effectLabel(effect) {
+    var _lang = strings.language
+    if (effect === 0) return strings.t("light.eff0")
+    if (effect === 1) return strings.t("light.eff1")
+    if (effect === 2) return strings.t("light.eff2")
+    if (effect === 3) return strings.t("light.eff3")
+    if (effect === 4) return strings.t("light.eff4")
+    if (effect === 5) return strings.t("light.eff5")
+    if (effect === 6) return strings.t("light.eff6")
+    return strings.t("light.eff7")
+  }
+
+  function memoryText() {
+    if (!root.memory || root.memory.usedGb === null || root.memory.totalGb === null) return ""
+    var _lang = strings.language
+    return strings.t("values.gigabytesOf")
+      .arg(numbered(root.memory.usedGb, 1))
+      .arg(numbered(root.memory.totalGb, 1))
+  }
+
+  // -------------------------------------------------------------- tooltip
+
+  readonly property string tooltipText: {
+    var _lang = strings.language
+    if (root.stats === null || !root.sampled) {
+      return root.readFailed ? strings.t("tooltip.failed") : strings.t("tooltip.reading")
+    }
+    var lines = []
+    var cpuParts = []
+    if (root.cpu && root.cpu.usage !== null && root.barUsage) cpuParts.push(percent(root.cpu.usage))
+    if (root.cpu && root.cpu.temp !== null) cpuParts.push(celsius(root.cpu.temp))
+    if (cpuParts.length > 0) lines.push(strings.t("name.cpu") + "  " + cpuParts.join(" \u00B7 "))
+
+    var gpuParts = []
+    if (root.gpu && root.gpu.usage !== null && root.barUsage) gpuParts.push(percent(root.gpu.usage))
+    if (root.gpu && root.gpu.temp !== null) gpuParts.push(celsius(root.gpu.temp))
+    if (root.gpu && root.gpu.power !== null) gpuParts.push(watts(root.gpu.power))
+    if (gpuParts.length > 0) lines.push(strings.t("name.gpu") + "  " + gpuParts.join(" \u00B7 "))
+
+    if (root.fan) {
+      var fanName = root.fan2 ? strings.t("name.fan1") : strings.t("name.fan")
+      lines.push(fanName + "  " + strings.t("values.rpm").arg(numbered(root.fan.rpm, 0)))
+    }
+    if (root.fan2) lines.push(strings.t("name.fan2") + "  " + strings.t("values.rpm").arg(numbered(root.fan2.rpm, 0)))
+    if (root.memory && root.memory.usage !== null) {
+      var memText = strings.t("values.memoryUsage")
+        .arg(percent(root.memory.usage))
+        .arg(root.memory.usedGb === null ? "\u2014" : numbered(root.memory.usedGb, 1))
+        .arg(root.memory.totalGb === null ? "\u2014" : numbered(root.memory.totalGb, 1))
+      lines.push(strings.t("name.memory") + "  " + memText)
+    }
+    if (lines.length === 0) return strings.t("tooltip.failed")
+    return lines.join("\n")
+  }
+
+  // ---------------------------------------------------------------- mark
+
+  readonly property bool cpuUsageShown: root.barUsage && root.cpu !== null && root.cpu.usage !== null
+  readonly property bool cpuTempShown: root.barTemperature && root.cpu !== null && root.cpu.temp !== null
+  readonly property bool gpuUsageShown: root.barUsage && root.gpu !== null && root.gpu.usage !== null
+  readonly property bool gpuTempShown: root.barTemperature && root.gpu !== null && root.gpu.temp !== null
+  readonly property bool cpuGroupShown: cpuUsageShown || cpuTempShown
+  readonly property bool gpuGroupShown: gpuUsageShown || gpuTempShown
+  readonly property bool markShown: cpuGroupShown || gpuGroupShown
+
+  readonly property real markWidth: Math.max(Style.bar.iconSlot, markRow.implicitWidth + Style.space(10))
+
+  // A figure that is missing takes its column with it, so the two groups stay
+  // together instead of showing a lone glyph.
+  readonly property real groupSpacing: Style.space(9)
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  // ------------------------------------------------------------ data flow
+
+  function refresh() {
+    if (proc.running) {
+      queued = true
+      return
+    }
+    queued = false
+    proc.running = true
+  }
+
+  // An IPC refresh lands on one monitor's widget, so every instance of this
+  // widget is asked to read again. Panel has no broadcast() of its own the way
+  // BarWidget does, hence the lookup through the bar.
+  function refreshAll() {
+    var items = bar && typeof bar.moduleWidgets === "function" ? bar.moduleWidgets(moduleName) : [root]
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && typeof items[i].refresh === "function") items[i].refresh()
+    }
+  }
+
+  // Installing or removing the fan reader is a one-time admin action, so it
+  // runs in a visible floating terminal where the password prompt belongs and
+  // where the result is legible. The panel re-reads once it exits, and the
+  // regular poll picks the new state up in the meantime.
+  function manageFanReader(uninstall) {
+    if (readerProc.running) return
+    var path = "'" + installerPath.replace(/'/g, "'\\''") + "'"
+    readerProc.command = [
+      "omarchy-launch-floating-terminal-with-presentation",
+      "sudo bash " + path + (uninstall ? " --uninstall" : "")
+    ]
+    readerProc.running = true
+  }
+
+  Process {
+    id: readerProc
+    onExited: function(exitCode) { Qt.callLater(root.refresh) }
+  }
+
+  Process {
+    id: ecCmdProc
+    onExited: function(exitCode) { root.refreshBurst() }
+  }
+
+  Process {
+    id: displayProc
+    onExited: function(exitCode) { root.refreshBurst() }
+  }
+
+  Process {
+    id: screenOffProc
+  }
+
+  Process {
+    id: lightProc
+    onExited: function(exitCode) { root.refreshBurst() }
+  }
+
+  // A command is picked up within ~0.2 s and republished at once, so read the
+  // result a few times over the next second instead of waiting for one slow
+  // tick: the buttons then flip almost as soon as the controller answers.
+  property int burstLeft: 0
+  function refreshBurst() {
+    burstLeft = 5
+    burstTimer.restart()
+  }
+
+  Timer {
+    id: burstTimer
+    interval: 260
+    repeat: true
+    onTriggered: {
+      root.refresh()
+      if (--root.burstLeft <= 0) stop()
+    }
+  }
+
+  ShellIpc {
+    target: "zsh.system-monitor"
+
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function refresh(): void { root.refreshAll() }
+    function payload(): string { return root.lastPayload }
+    // Same two actions the fan section's buttons run, for a keybinding or a
+    // script: the terminal asks for the password, so nothing happens silently.
+    // Same actions the control-center buttons run, for a keybinding or a script.
+    function setMode(mode: string): string { root.setThermalMode(parseInt(mode, 10)); return "ok" }
+    function fanFull(on: string): string { root.sendEcCommand(on === "true" ? "fanfull-on" : "fanfull-off"); return "ok" }
+    function aou(on: string): string { root.sendEcCommand(on === "true" ? "aou-on" : "aou-off"); return "ok" }
+    function oc(on: string): string { root.sendEcCommand(on === "true" ? "oc-on" : "oc-off"); return "ok" }
+    function wcharge(on: string): string { root.sendEcCommand(on === "true" ? "wcharge-on" : "wcharge-off"); return "ok" }
+    function displayMode(mode: string): string { root.setDisplayMode(mode); return "ok" }
+    function installReader(): void { root.manageFanReader(false) }
+    function uninstallReader(): void { root.manageFanReader(true) }
+  }
+
+  Process {
+    id: proc
+    command: [root.scriptPath]
+    stdout: StdioCollector {
+      id: procOut
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      if (root.queued) {
+        root.queued = false
+        root.refresh()
+      }
+      if (exitCode !== 0) {
+        // A failed poll keeps the last good readings on screen; only a session
+        // that never got a reading admits the failure.
+        if (!root.sampled) root.readFailed = true
+        return
+      }
+      root.lastPayload = String(procOut.text || "")
+      var parsed = Model.parseStats(procOut.text)
+      if (!parsed) {
+        if (!root.sampled) root.readFailed = true
+        return
+      }
+      root.stats = parsed
+      root.sampled = true
+      root.readFailed = false
+    }
+  }
+
+  Timer {
+    id: poll
+    interval: root.pollInterval
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.refresh()
+  }
+
+  onPollIntervalChanged: poll.restart()
+
+  // Opening the panel is a request for the current picture, not the one the
+  // bar last fetched.
+  onOpenedChanged: {
+    if (opened) refresh()
+  }
+
+  // ---------------------------------------------------------------- mark UI
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    text: ""
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: root.vertical ? -1 : root.markWidth
+    tooltipText: root.tooltipText
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) root.refreshAll()
+      else root.toggle()
+    }
+
+    // Horizontal bar: glyph, usage, temperature per component.
+    Row {
+      id: markRow
+      visible: !root.vertical
+      anchors.centerIn: parent
+      spacing: root.groupSpacing
+      scale: button.pressScale
+
+      Row {
+        id: cpuGroup
+        visible: root.cpuGroupShown
+        spacing: Style.space(3)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Text {
+          textFormat: Text.PlainText
+          text: "\uf2db"
+          color: Commons.Util.alpha(root.foreground, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.cpuUsageShown
+          text: root.cpuUsageShown ? root.percent(root.cpu.usage) : ""
+          color: Model.level(root.cpu ? root.cpu.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.cpuTempShown
+          text: root.cpuTempShown ? root.degree(root.cpu.temp) : ""
+          color: root.heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+        }
+      }
+
+      Row {
+        id: gpuGroup
+        visible: root.gpuGroupShown
+        spacing: Style.space(3)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Text {
+          textFormat: Text.PlainText
+          text: "\uf108"
+          color: Commons.Util.alpha(root.foreground, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.gpuUsageShown
+          text: root.gpuUsageShown ? root.percent(root.gpu.usage) : ""
+          color: Model.level(root.gpu ? root.gpu.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.gpuTempShown
+          text: root.gpuTempShown ? root.degree(root.gpu.temp) : ""
+          color: root.heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+
+          Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+        }
+      }
+    }
+
+    // Vertical bar: the slot is icon-sized, so only the glyphs fit.
+    Column {
+      id: markColumn
+      visible: root.vertical
+      anchors.centerIn: parent
+      spacing: Style.space(1)
+      scale: button.pressScale
+
+      Text {
+        textFormat: Text.PlainText
+        visible: root.cpu !== null
+        text: "\uf2db"
+        color: root.heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        anchors.horizontalCenter: parent.horizontalCenter
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: root.gpu !== null
+        text: "\uf108"
+        color: root.heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        anchors.horizontalCenter: parent.horizontalCenter
+      }
+    }
+  }
+
+  // --------------------------------------------------------------- panel
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(430))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      // The card is capped to what the screen can show; the rest scrolls, so a
+      // section at the bottom is never simply unreachable.
+      readonly property real fullHeight: column.implicitHeight
+      implicitHeight: Math.min(fullHeight, Math.max(Style.space(320), panel.availableCardHeight - Style.space(24)))
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onMoveRequested: function(dx, dy) {
+        if (dy !== 0) flick.contentY = Math.max(0,
+          Math.min(flick.contentHeight - flick.height, flick.contentY + dy * Style.space(48)))
+      }
+      onTextKey: function(text, modifiers) {
+        if (text === "r" || text === "R") root.refreshAll()
+        if (text === "j") flick.contentY = Math.min(flick.contentHeight - flick.height, flick.contentY + Style.space(48))
+        if (text === "k") flick.contentY = Math.max(0, flick.contentY - Style.space(48))
+      }
+
+      Flickable {
+        id: flick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        Text {
+          // Only meaningful when the card is shorter than its content.
+          visible: flick.contentHeight > flick.height + 1
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          text: "\u2195"
+          color: Commons.Util.alpha(root.foreground, 0.45)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+
+        Column {
+          id: column
+          width: flick.width
+          spacing: Style.space(11)
+
+        // ---------- Hero: chip glyph, title, CPU load ----------
+        Item {
+          width: parent.width
+          implicitHeight: Math.max(heroGlyph.implicitHeight, heroLabels.implicitHeight, heroValue.implicitHeight)
+
+          Text {
+            id: heroGlyph
+            textFormat: Text.PlainText
+            text: "\uf2db"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.display
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          Column {
+            id: heroLabels
+            anchors.left: heroGlyph.right
+            anchors.leftMargin: Style.space(14)
+            anchors.right: heroValue.left
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.title")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              elide: Text.ElideRight
+              width: parent.width
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: {
+                var _lang = strings.language
+                if (root.readFailed) return strings.t("panel.readFailed")
+                return strings.t("panel.every").arg(numbered(root.pollSeconds, 0))
+              }
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              width: parent.width
+            }
+          }
+
+          Text {
+            id: heroValue
+            textFormat: Text.PlainText
+            text: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : "\u2014"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.displayLarge
+            font.bold: true
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+          }
+        }
+
+        // ---------- CPU ----------
+        PanelSeparator { foreground: root.foreground }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: strings.t("panel.cpu")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Meter {
+            visible: root.cpu !== null && root.cpu.usage !== null
+            label: strings.t("panel.usage")
+            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
+            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.cpu !== null && root.cpu.temp !== null
+            label: strings.t("panel.temperature")
+            value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
+            fraction: fill(root.cpu ? root.cpu.temp : null, 100)
+            fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+          }
+
+          StatRow {
+            visible: root.cpu !== null && root.cpu.load.length > 0
+            label: strings.t("panel.load")
+            value: loadText()
+          }
+
+          StatRow {
+            visible: root.cpu !== null && root.cpu.cores !== null
+            label: strings.t("panel.threads")
+            value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
+          }
+        }
+
+        // ---------- GPU ----------
+        PanelSeparator { foreground: root.foreground }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: strings.t("panel.gpu")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.gpu === null || root.gpu.name === ""
+            text: strings.t("panel.noGpu")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            width: parent.width
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.gpu !== null && root.gpu.name !== ""
+            text: root.gpu ? root.gpu.name : ""
+            color: Commons.Util.alpha(root.foreground, 0.75)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            elide: Text.ElideRight
+            width: parent.width
+          }
+
+          Meter {
+            visible: root.gpu !== null && root.gpu.usage !== null
+            label: strings.t("panel.usage")
+            value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
+            fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.gpu !== null && root.gpu.temp !== null
+            label: strings.t("panel.temperature")
+            value: root.gpu && root.gpu.temp !== null ? root.celsius(root.gpu.temp) : ""
+            fraction: fill(root.gpu ? root.gpu.temp : null, 100)
+            fillColor: heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+          }
+
+          Meter {
+            visible: root.gpu !== null && root.gpu.vramTotal !== null
+            label: strings.t("panel.vram")
+            value: vramText()
+            fraction: root.gpu && root.gpu.vramUsed !== null && root.gpu.vramTotal
+              ? fill(root.gpu.vramUsed, root.gpu.vramTotal) : 0
+          }
+
+          StatRow {
+            visible: root.gpu !== null && root.gpu.power !== null
+            label: strings.t("panel.power")
+            value: root.gpu && root.gpu.power !== null ? watts(root.gpu.power) : ""
+          }
+        }
+
+        // ---------- Fan ----------
+        PanelSeparator { foreground: root.foreground }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: strings.t("panel.fan")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatRow {
+            visible: root.fan !== null
+            label: {
+              var _lang = strings.language
+              if (root.fan && root.fan.role === "cpu") return strings.t("panel.cpuFan")
+              if (root.fan && root.fan.role === "gpu") return strings.t("panel.gpuFan")
+              return root.fan2 !== null ? strings.t("panel.fan1") : strings.t("panel.fanSpeed")
+            }
+            value: fanText(root.fan)
+          }
+
+          StatRow {
+            visible: root.fan2 !== null
+            label: {
+              var _lang = strings.language
+              if (root.fan2 && root.fan2.role === "gpu") return strings.t("panel.gpuFan")
+              return strings.t("panel.fan2")
+            }
+            value: fanText(root.fan2)
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              visible: root.fan === null && root.ecFan
+              text: strings.t("fan.install")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.manageFanReader(false)
+            }
+
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              visible: root.ecReader
+              text: strings.t("fan.uninstall")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.manageFanReader(true)
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.fan === null && root.ecFan
+            text: strings.t("panel.noFanEc")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            width: parent.width
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.fan === null && !root.ecFan
+            text: strings.t("panel.noFan")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            width: parent.width
+          }
+        }
+
+        // ---------- Control center (the vendor app's modes and switches) ----
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.ecWritable
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("cc.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Row {
+            id: modeRow
+            width: parent.width
+            spacing: Style.space(6)
+
+            readonly property real cellWidth: (width - spacing * 2) / 3
+
+            Repeater {
+              model: [1, 2, 3]
+              Button {
+                required property var modelData
+                width: modeRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: modelData === 1 ? strings.t("cc.office")
+                  : modelData === 2 ? strings.t("cc.gaming") : strings.t("cc.turbo")
+                fontSize: Style.font.bodySmall
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.ec && root.ec.mode === modelData
+                enabled: modelData !== 3 || (root.ec && root.ec.power === 3)
+                opacity: enabled ? 1 : 0.4
+                tooltipText: modelData === 3 ? strings.t("cc.turboNeedsAc") : ""
+                onClicked: root.setThermalMode(modelData)
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.ec && root.ec.power !== 3
+            text: strings.t("cc.turboNeedsAc")
+            color: Commons.Util.alpha(root.foreground, 0.55)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          ToggleRow {
+            label: strings.t("cc.fanfull")
+            value: !!root.ec && root.ec.fanfull
+            onToggled: root.toggleFanFull()
+          }
+
+          ToggleRow {
+            label: strings.t("cc.aou")
+            value: !!root.ec && root.ec.aou
+            onToggled: root.toggleAou()
+          }
+
+          ToggleRow {
+            visible: root.ec && root.ec.oc !== null
+            label: strings.t("cc.oc")
+            value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
+            onToggled: root.sendEcCommand(root.ec.oc && root.ec.oc.core > 0 ? "oc-off" : "oc-on")
+          }
+
+          ToggleRow {
+            visible: root.ec !== null
+            label: strings.t("cc.wcharge")
+            value: !!root.ec && root.ec.wcharge === 1
+            onToggled: root.sendEcCommand(root.ec && root.ec.wcharge === 1 ? "wcharge-off" : "wcharge-on")
+          }
+
+          Text {
+            width: parent.width
+            visible: root.ec !== null
+            text: strings.t("cc.wchargeHint")
+            color: Commons.Util.alpha(root.foreground, 0.55)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          StatRow {
+            label: strings.t("cc.power")
+            value: root.ec && root.ec.power === 3 ? strings.t("cc.adapter") : strings.t("cc.battery")
+          }
+        }
+
+        // ---------- Lighting (keyboard controller HID) ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.lightZones.length > 0
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("light.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Row {
+            id: zoneRow
+            width: parent.width
+            spacing: Style.space(6)
+
+            Repeater {
+              model: root.lightZones
+              Button {
+                required property var modelData
+                width: (zoneRow.width - zoneRow.spacing * 3) / 4
+                height: Style.spacing.controlHeight
+                text: modelData.zone === 0 ? strings.t("light.zone0")
+                  : modelData.zone === 1 ? strings.t("light.zone1")
+                  : modelData.zone === 2 ? strings.t("light.zone2") : strings.t("light.zone3")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightZone === modelData.zone
+                onClicked: root.lightZone = modelData.zone
+              }
+            }
+          }
+
+          Row {
+            id: effectRow
+            width: parent.width
+            spacing: Style.space(3)
+
+            readonly property real cellWidth: (width - spacing * 7) / 8
+
+            Repeater {
+              model: [0, 1, 2, 3, 4, 5, 6, 7]
+              Button {
+                required property var modelData
+                width: effectRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: root.effectLabel(modelData)
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightCurrent !== null && root.lightCurrent.effect === modelData
+                onClicked: root.setLight(modelData,
+                  root.lightCurrent ? root.lightCurrent.brightness : 128,
+                  root.lightCurrent ? root.lightCurrent.r : 255,
+                  root.lightCurrent ? root.lightCurrent.g : 255,
+                  root.lightCurrent ? root.lightCurrent.b : 255)
+              }
+            }
+          }
+
+          Row {
+            id: brightnessRow
+            width: parent.width
+            spacing: Style.space(6)
+
+            readonly property real cellWidth: (width - spacing * 2) / 3
+
+            Repeater {
+              model: [64, 128, 255]
+              Button {
+                required property var modelData
+                width: brightnessRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: modelData === 64 ? strings.t("light.dim")
+                  : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightCurrent !== null && root.lightCurrent.brightness === modelData
+                onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0, modelData,
+                  root.lightCurrent ? root.lightCurrent.r : 255,
+                  root.lightCurrent ? root.lightCurrent.g : 255,
+                  root.lightCurrent ? root.lightCurrent.b : 255)
+              }
+            }
+          }
+
+          Row {
+            id: colourRow
+            width: parent.width
+            spacing: Style.space(4)
+
+            readonly property real cellWidth: (width - spacing * 6) / 7
+
+            Repeater {
+              model: [
+                { r: 255, g: 255, b: 255 },
+                { r: 255, g: 45, b: 45 },
+                { r: 34, g: 197, b: 94 },
+                { r: 59, g: 130, b: 246 },
+                { r: 255, g: 186, b: 0 },
+                { r: 168, g: 85, b: 247 },
+                { r: 0, g: 0, b: 0 }
+              ]
+              Button {
+                required property var modelData
+                required property int index
+                width: colourRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: index === 6 ? "\u2715" : ""
+                fontSize: Style.font.caption
+                foreground: index === 6 ? root.foreground : Qt.rgba(0, 0, 0, 0)
+                fontFamily: root.fontFamily
+                bordered: true
+                background: index === 6 ? "transparent" : Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
+                tooltipText: index === 6 ? strings.t("light.off") : ""
+                onClicked: {
+                  if (index === 6) { root.lightOff(); return }
+                  root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
+                    root.lightCurrent ? root.lightCurrent.brightness : 128,
+                    modelData.r, modelData.g, modelData.b)
+                }
+              }
+            }
+          }
+
+          ToggleRow {
+            label: strings.t("light.kbdled")
+            value: !!root.lighting && root.lighting.kbdled === 1
+            onToggled: root.sendEcCommand(root.lighting && root.lighting.kbdled === 1 ? "kbdled-off" : "kbdled-on")
+          }
+
+          ToggleRow {
+            label: strings.t("light.winlock")
+            value: !!root.lighting && root.lighting.winlock === 1
+            onToggled: root.sendEcCommand(root.lighting && root.lighting.winlock === 1 ? "winlock-off" : "winlock-on")
+          }
+        }
+
+        // ---------- Display ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("display.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Row {
+            id: displayRow
+            width: parent.width
+            spacing: Style.space(6)
+
+            readonly property real cellWidth: (width - spacing * 2) / 3
+
+            Repeater {
+              model: [0, 1, 2]
+              Button {
+                required property var modelData
+                width: displayRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: modelData === 0 ? strings.t("display.standard")
+                  : modelData === 1 ? strings.t("display.eye") : strings.t("display.night")
+                fontSize: Style.font.bodySmall
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.displayMode === modelData
+                onClicked: root.setDisplayMode(modelData === 0 ? "standard" : (modelData === 1 ? "eye" : "night"))
+              }
+            }
+          }
+
+          Button {
+            width: parent.width
+            height: Style.spacing.controlHeight
+            text: strings.t("display.screenOff")
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            bordered: true
+            onClicked: root.screenOff()
+          }
+        }
+
+        // ---------- Battery ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.battery !== null
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("battery.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Meter {
+            visible: root.battery !== null
+            label: strings.t("battery.level")
+            value: root.battery ? root.percent(root.battery.capacity) : ""
+            split: root.battery ? root.battery.state : ""
+            fraction: root.battery ? root.battery.capacity / 100 : 0
+          }
+
+          StatRow {
+            visible: root.battery !== null && root.battery.power !== null
+            label: strings.t("battery.power")
+            value: root.battery && root.battery.power !== null ? watts(root.battery.power) : ""
+          }
+
+          StatRow {
+            visible: root.battery !== null && root.battery.health !== null
+            label: strings.t("battery.health")
+            value: root.battery && root.battery.health !== null ? numbered(root.battery.health, 1) + "%" : ""
+          }
+
+          StatRow {
+            visible: root.battery !== null && root.battery.cycles !== null
+            label: strings.t("battery.cycles")
+            value: root.battery && root.battery.cycles !== null ? numbered(root.battery.cycles, 0) : ""
+          }
+        }
+
+        // ---------- Memory ----------
+        PanelSeparator { foreground: root.foreground }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: strings.t("panel.memory")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Meter {
+            visible: root.memory !== null && root.memory.usage !== null
+            label: strings.t("panel.usage")
+            value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
+            split: memoryText()
+            fraction: fill(root.memory ? root.memory.usage : null, 100)
+          }
+        }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ components
+
+  // A switch row: label on the left, an On/Off button that reports its own
+  // state from the bridge rather than toggling optimistically.
+  component ToggleRow: Row {
+    id: toggleRow
+    property string label: ""
+    property bool value: false
+    signal toggled()
+
+    width: parent ? parent.width : 0
+    spacing: Style.space(8)
+
+    Text {
+      id: toggleLabel
+      textFormat: Text.PlainText
+      text: toggleRow.label
+      color: Commons.Util.alpha(root.foreground, 0.75)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      anchors.verticalCenter: parent.verticalCenter
+    }
+
+    // Spacer takes exactly what is left of the row after the label and the
+    // switch, so the switch never spills past the card's right edge.
+    Item {
+      width: Math.max(0, toggleRow.width - toggleLabel.implicitWidth - toggleSwitch.width - toggleRow.spacing * 2)
+      height: 1
+    }
+
+    Button {
+      id: toggleSwitch
+      width: Style.space(88)
+      height: Style.spacing.controlHeight
+      text: toggleRow.value ? strings.t("cc.on") : strings.t("cc.off")
+      fontSize: Style.font.bodySmall
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      bordered: true
+      active: toggleRow.value
+      onClicked: toggleRow.toggled()
+    }
+  }
+
+  // Label on the left, reading on the right, sharing one line.
+  component StatRow: Row {
+    id: statRow
+    property string label: ""
+    property string value: ""
+
+    width: parent ? parent.width : 0
+    spacing: Style.space(8)
+
+    Text {
+      id: statLabel
+      textFormat: Text.PlainText
+      text: statRow.label
+      color: Commons.Util.alpha(root.foreground, 0.6)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    Item {
+      width: Math.max(0, statRow.width - statLabel.implicitWidth - statValue.implicitWidth - statRow.spacing * 2)
+      height: 1
+    }
+
+    Text {
+      id: statValue
+      textFormat: Text.PlainText
+      text: statRow.value
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+  }
+
+  // A labelled meter: the reading sits opposite the label, the bar underneath
+  // fills to the fraction, and an optional split reading sits beside the value.
+  component Meter: Item {
+    id: meter
+    property string label: ""
+    property string value: ""
+    property string split: ""
+    property real fraction: 0
+    property color fillColor: root.foreground
+
+    width: parent ? parent.width : 0
+    implicitHeight: meterLabel.implicitHeight + Style.space(5) + Style.space(5)
+
+    Text {
+      id: meterLabel
+      textFormat: Text.PlainText
+      text: meter.label
+      color: Commons.Util.alpha(root.foreground, 0.6)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    Row {
+      anchors.right: parent.right
+      anchors.top: parent.top
+      spacing: Style.space(6)
+
+      Text {
+        textFormat: Text.PlainText
+        visible: meter.split !== ""
+        text: meter.split
+        color: Commons.Util.alpha(root.foreground, 0.6)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: meter.value
+        color: meter.fillColor
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+
+        Behavior on color { ColorAnimation { duration: Style.duration(200) } }
+      }
+    }
+
+    Rectangle {
+      id: meterTrack
+      anchors.left: parent.left
+      anchors.right: parent.right
+      y: meterLabel.implicitHeight + Style.space(5)
+      height: Style.space(5)
+      radius: height / 2
+      color: Commons.Util.alpha(root.foreground, 0.12)
+
+      Rectangle {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        height: parent.height
+        radius: parent.radius
+        color: meter.fillColor
+        width: parent.width * Math.max(0, Math.min(1, meter.fraction))
+
+        Behavior on width {
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+        Behavior on color { ColorAnimation { duration: Style.duration(200) } }
+      }
+    }
+  }
+}

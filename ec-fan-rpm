@@ -1,0 +1,126 @@
+#!/bin/bash
+
+# Read the notebook fan tachometers out of the embedded controller.
+#
+#   ec-fan-rpm                 print one "<rpm|na> <auto|max>" line per fan
+#   ec-fan-rpm --probe         print the candidate bytes, for checking the map
+#   ec-fan-rpm --publish [SEC] keep publishing both fans to
+#                              /run/zsh-system-monitor/fan (one line per fan)
+#
+# Hasee/Uniwill boards (this one: HBE6S, i9-13900HX) expose no fan hwmon node
+# and no ACPI fan interface, so the tachometers are only visible in embedded
+# controller RAM. ec_sys publishes that RAM at /sys/kernel/debug/ec/ec0/io,
+# which is root-only -- hence the root service the plugin's installer sets up,
+# and hence the world-readable file it writes: the widget itself never needs a
+# privilege, and no sudoers rule exists to be abused.
+#
+# Registers, measured on the machine on 2026-11-18:
+#   0x75-0x76  fan 1 tachometer, 16-bit little endian, RPM
+#   0x77-0x78  fan 2 tachometer, same encoding
+#              (the two pairs move together because both fans follow the same
+#              curve, but they are separate fans, not one reading twice)
+#   0x0A bit 5 cooling mode latch: 0 automatic, 0x20 maximum. Read-only; only
+#              the Fn hotkey moves it.
+# The EC ignores external writes (0x4B/0x4F do not move the fans), so this
+# helper only ever reads.
+
+set -uo pipefail
+
+# The self-test points this at a fixture; the installed helper reads the real EC.
+io=${ZSH_EC_IO:-/sys/kernel/debug/ec/ec0/io}
+publish_dir=${ZSH_EC_PUBLISH_DIR:-/run/zsh-system-monitor}
+
+usage() {
+  echo "usage: ec-fan-rpm [--probe | --publish [SECONDS]]" >&2
+  exit 2
+}
+
+# One 256-byte snapshot, decoded into fan lines by index: byte n (0-based) is
+# od token n+1. Prints "rpm mode" for fan 1, then the same for fan 2.
+read_fans() {
+  [[ -r $io ]] || {
+    echo "ec-fan-rpm: cannot read $io" >&2
+    return 1
+  }
+  od -An -v -tu1 -N256 "$io" 2>/dev/null | awk '
+    { for (i = 1; i <= NF; i++) b[++n] = $i }
+    END {
+      if (n < 121) {
+        print "ec-fan-rpm: short read" > "/dev/stderr"
+        exit 1
+      }
+      mode = (int(b[11] / 32) % 2) ? "max" : "auto"
+      # Anything above a chassis maximum is a decoding artefact, not a
+      # tachometer figure, and must not reach the widget. A stopped fan reads 0.
+      a = b[118] + 256 * b[119]
+      c = b[120] + 256 * b[121]
+      a = (a <= 12000) ? a : "na"
+      c = (c <= 12000) ? c : "na"
+      print a " " mode
+      print c " " mode
+    }'
+}
+
+# Byte-level view of the fan area, so the register map can be checked against a
+# real machine instead of trusted from notes.
+probe() {
+  [[ -r $io ]] || {
+    echo "ec-fan-rpm: cannot read $io" >&2
+    return 1
+  }
+  od -An -v -tu1 -N256 "$io" 2>/dev/null | awk '
+    { for (i = 1; i <= NF; i++) b[++n] = $i }
+    END {
+      if (n < 256) {
+        print "short read: " n " bytes" > "/dev/stderr"
+        exit 1
+      }
+      for (i = 0x70; i <= 0x7A; i++)
+        printf "0x%02X = %3d (0x%02X)\n", i, b[i + 1], b[i + 1]
+      printf "fan1 (0x75/0x76) = %d RPM\n", b[118] + 256 * b[119]
+      printf "fan2 (0x77/0x78) = %d RPM\n", b[120] + 256 * b[121]
+      printf "mode (0x0A)      = 0x%02X (%s)\n", b[11], (int(b[11] / 32) % 2) ? "max" : "auto"
+    }'
+}
+
+# Atomic replace, so a reader never sees a half-written file.
+publish_once() {
+  local reading tmp
+  reading=$(read_fans) || return 1
+  mkdir -p "$publish_dir" 2>/dev/null || return 1
+  tmp=$(mktemp "$publish_dir/.fan.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s\n' "$reading" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 0644 "$tmp" 2>/dev/null
+  mv -f "$tmp" "$publish_dir/fan"
+}
+
+case ${1:-} in
+  "")
+    read_fans
+    ;;
+  --probe)
+    probe
+    ;;
+  --publish)
+    interval=${2:-2}
+    [[ $interval =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
+    # A failed read (EC busy at boot) is not fatal: the loop simply publishes
+    # nothing this round, keeping the last good value visible to the widget.
+    # One diagnostic snapshot at startup, so the register map can be checked
+    # against this machine without another privileged run.
+    mkdir -p "$publish_dir" 2>/dev/null && \
+      probe > "$publish_dir/.probe.$$" 2>/dev/null && \
+      chmod 0644 "$publish_dir/.probe.$$" && \
+      mv -f "$publish_dir/.probe.$$" "$publish_dir/probe.txt" 2>/dev/null || true
+    while :; do
+      publish_once || true
+      sleep "$interval"
+    done
+    ;;
+  *)
+    usage
+    ;;
+esac

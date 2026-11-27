@@ -1,0 +1,733 @@
+#!/bin/bash
+
+# One poll of machine state for the zsh.system-monitor bar widget, printed as
+# JSON: CPU usage and temperature, GPU usage/temperature/power/VRAM, fan speed,
+# and memory. Every probe is best-effort, so a figure this machine cannot
+# report becomes null and the widget leaves that row out instead of drawing a
+# fake zero.
+#
+# CPU usage needs two samples, so the previous /proc/stat counters live in a
+# per-user state file. The first poll of a session takes a short sample of its
+# own instead of making the bar wait a whole interval for a number.
+#
+# The widget polls this script, so the work it does per run matters: everything
+# here reads sysfs or /proc, except nvidia-smi, which is bounded by timeout.
+
+set -uo pipefail
+
+state_dir="${XDG_RUNTIME_DIR:-/tmp}/zsh.system-monitor-$(id -u)"
+state_file="$state_dir/cpu.stat"
+
+# Machines that keep the fan tachometer in the embedded controller (Hasee and
+# other Uniwill boards) have no hwmon fan at all, and EC RAM is root-only. This
+# is the narrow reader the plugin's install-fan-reader puts in place, plus the
+# sudoers grant that lets the widget poll it without a prompt.
+ec_helper=${ZSH_EC_FAN_HELPER:-/usr/local/libexec/zsh.system-monitor/ec-fan-rpm}
+# A root service publishes the reading here, world-readable, so the widget needs
+# no privilege at all. The runtime fallback is where a test or a hand-run
+# publisher puts it.
+ec_published=${ZSH_EC_PUBLISHED:-/run/zsh-system-monitor/fan}
+ec_state_file=${ZSH_EC_STATE:-/run/zsh-system-monitor/state}
+
+# Field separator for the probe records below. A unit separator, not a tab:
+# `read` collapses runs of IFS whitespace, which would merge the empty fields of
+# a figure the machine does not report, and no printable name contains this byte.
+sep=$'\x1f'
+
+# ------------------------------------------------------------------ helpers
+
+# Join arguments with the record separator.
+rec() {
+  local IFS=$'\x1f'
+  printf '%s\n' "$*"
+}
+
+# A number for JSON, or null. nvidia-smi answers "N/A" for a field the card does
+# not expose (fan speed on laptops), which must not become 0.
+json_num() {
+  local v=${1:-}
+  if [[ $v =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'null'; fi
+}
+
+# Same, but blank instead of null, for the probe records.
+norm() {
+  local v=${1:-}
+  v=$(printf '%s' "$v" | tr -d '[:space:]')
+  if [[ $v =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then printf '%s' "$v"; fi
+}
+
+# Names from nvidia-smi, lspci, and sensor chips are untrusted: strip anything
+# that could open markup in a tooltip or a Text, drop control characters, and
+# cap the length.
+plain() {
+  local text=${1:-}
+  text=${text//$'\n'/ }
+  text=${text//$'\r'/ }
+  text=${text//$'\t'/ }
+  text=${text//</}
+  text=${text//>/}
+  text=${text//&/}
+  text=${text//\"/}
+  text=${text//\\/}
+  text=$(printf '%s' "$text" | tr -cd '[:print:]' | sed 's/^ *//;s/ *$//' | cut -c1-64)
+  printf '%s' "$text"
+}
+
+milli_c() { # millidegrees -> whole degrees, or nothing
+  local v=${1:-}
+  [[ $v =~ ^-?[0-9]+$ ]] || return 1
+  if (( v < 0 )); then
+    printf '%s' $(( (v - 500) / 1000 ))
+  else
+    printf '%s' $(( (v + 500) / 1000 ))
+  fi
+}
+
+# ---------------------------------------------------------------------- CPU
+
+read_cpu_ticks() { # prints "idle total"
+  local user nice system idle iowait irq softirq steal
+  read -r _ user nice system idle iowait irq softirq steal _ < /proc/stat 2>/dev/null || return 1
+  [[ -n ${idle:-} && -n ${steal:-} ]] || return 1
+  printf '%s %s' \
+    $(( idle + iowait )) \
+    $(( user + nice + system + idle + iowait + irq + softirq + steal ))
+}
+
+cpu_usage() {
+  local prev="" now pidle ptotal nidle ntotal didle dtotal
+  now=$(read_cpu_ticks) || return 1
+  [[ -r $state_file ]] && prev=$(<"$state_file")
+  if [[ -z $prev ]]; then
+    sleep 0.15
+    prev=$now
+    now=$(read_cpu_ticks) || return 1
+  fi
+  mkdir -p "$state_dir" 2>/dev/null
+  printf '%s\n' "$now" > "$state_file" 2>/dev/null
+  pidle=${prev%% *}
+  ptotal=${prev##* }
+  nidle=${now%% *}
+  ntotal=${now##* }
+  [[ $pidle =~ ^[0-9]+$ && $ptotal =~ ^[0-9]+$ ]] || return 1
+  [[ $nidle =~ ^[0-9]+$ && $ntotal =~ ^[0-9]+$ ]] || return 1
+  didle=$(( nidle - pidle ))
+  dtotal=$(( ntotal - ptotal ))
+  (( dtotal > 0 )) || return 1
+  (( didle < 0 )) && didle=0
+  (( didle > dtotal )) && didle=$dtotal
+  awk -v d="$didle" -v t="$dtotal" 'BEGIN { printf "%.1f", 100 * (t - d) / t }'
+}
+
+# The package sensor is temp1_input on the CPU driver chips. A laptop sometimes
+# exposes it under an unexpected chip name, so the fallback takes the hottest
+# sensor that is not storage, a battery, wireless, or the ACPI zone.
+cpu_temp() {
+  local hw name t best=""
+  for hw in /sys/class/hwmon/hwmon*; do
+    name=$(cat "$hw/name" 2>/dev/null) || continue
+    case $name in
+      coretemp | k10temp | zenpower | cpu_thermal | x86_pkg_temp | soc_thermal) ;;
+      *) continue ;;
+    esac
+    t=$(milli_c "$(cat "$hw/temp1_input" 2>/dev/null)") || continue
+    if [[ -z $best ]] || (( t > best )); then best=$t; fi
+  done
+  if [[ -z $best ]]; then
+    for hw in /sys/class/hwmon/hwmon*; do
+      name=$(cat "$hw/name" 2>/dev/null) || continue
+      case $name in
+        nvme | spd5118 | iwlwifi* | acpitz | acpi_fan | BAT* | AC* | battery) continue ;;
+      esac
+      t=$(milli_c "$(cat "$hw/temp1_input" 2>/dev/null)") || continue
+      if [[ -z $best ]] || (( t > best )); then best=$t; fi
+    done
+  fi
+  [[ -n $best ]] && printf '%s' "$best"
+}
+
+cpu_load() { # the three load averages, space separated
+  awk '{ printf "%.2f %.2f %.2f", $1, $2, $3 }' /proc/loadavg 2>/dev/null
+}
+
+# ---------------------------------------------------------------------- GPU
+
+# NVIDIA's own counters. One bounded call fills every field the panel shows;
+# nvidia-smi is the only probe here that costs real time.
+gpu_nvidia() {
+  command -v nvidia-smi >/dev/null 2>&1 || return 1
+  local csv line gname gutil gtemp gfan gpower gused gtotal
+  if [[ -n ${SYSSTAT_NVIDIA_CSV+x} ]]; then
+    # The self-test injects a record instead of querying this machine.
+    csv=$SYSSTAT_NVIDIA_CSV
+  else
+    csv=$(timeout 2 nvidia-smi \
+      --query-gpu=name,utilization.gpu,temperature.gpu,fan.speed,power.draw,memory.used,memory.total \
+      --format=csv,noheader,nounits 2>/dev/null | head -n 1)
+  fi
+  [[ -n $csv ]] || return 1
+  # The model name may itself contain commas, so the last six fields are the
+  # numbers and everything before them is the name.
+  line=$(printf '%s\n' "$csv" | awk -F',' -v num=6 -v sep="$sep" '
+    NF >= num + 1 {
+      name = $1
+      for (i = 2; i <= NF - num; i++) name = name "," $i
+      gsub(/^[ \t]+|[ \t]+$/, "", name)
+      printf "%s", name
+      for (i = NF - num + 1; i <= NF; i++) {
+        v = $i
+        gsub(/^[ \t]+|[ \t]+$/, "", v)
+        printf "%s%s", sep, v
+      }
+      printf "\n"
+    }')
+  [[ -n $line ]] || return 1
+  IFS=$'\x1f' read -r gname gutil gtemp gfan gpower gused gtotal <<<"$line"
+  [[ -n $(norm "$gtotal") ]] || return 1
+  rec nvidia "$(plain "$gname")" "$(norm "$gutil")" "$(norm "$gtemp")" \
+    "$(norm "$gfan")" "$(norm "$gpower")" "$(norm "$gused")" "$(norm "$gtotal")"
+}
+
+# Name a DRM device node the way a person recognises it. Falls back to the
+# vendor when lspci is missing or the slot is not in its database.
+drm_name() {
+  local dev=$1 slot name=""
+  if command -v lspci >/dev/null 2>&1; then
+    slot=$(basename "$(readlink -f "$dev" 2>/dev/null)" 2>/dev/null)
+    if [[ -n $slot ]]; then
+      name=$(lspci -mm -s "$slot" 2>/dev/null | awk -F'"' 'NR == 1 { print $6 }')
+    fi
+  fi
+  [[ -n $name ]] || name="$2 GPU"
+  plain "$name"
+}
+
+# AMD exposes utilisation directly in sysfs, so no vendor tool is needed.
+gpu_amd() {
+  local dev busy t best_t="" name vendor
+  for dev in /sys/class/drm/card[0-9]*/device; do
+    [[ -r $dev/gpu_busy_percent ]] || continue
+    vendor=$(tr 'A-F' 'a-f' < "$dev/vendor" 2>/dev/null | tr -d '[:space:]')
+    [[ $vendor == 0x1002 ]] || continue
+    busy=$(<"$dev/gpu_busy_percent")
+    [[ $busy =~ ^[0-9]+$ ]] || continue
+    name=$(drm_name "$dev" AMD)
+    for t in "$dev"/hwmon/hwmon*/temp1_input; do
+      [[ -r $t ]] || continue
+      best_t=$(milli_c "$(<"$t")") || continue
+    done
+    rec amd "$name" "$(norm "$busy")" "$(norm "$best_t")" "" "" "" ""
+    return 0
+  done
+  return 1
+}
+
+# Integrated graphics with no utilisation counter: the panel still names the GPU
+# instead of showing an empty section.
+gpu_named() {
+  local dev vendor name
+  for dev in /sys/class/drm/card[0-9]*/device; do
+    [[ -r $dev/vendor ]] || continue
+    vendor=$(tr 'A-F' 'a-f' < "$dev/vendor" 2>/dev/null | tr -d '[:space:]')
+    case $vendor in
+      0x8086) name=$(drm_name "$dev" Intel) ;;
+      0x10de) name=$(drm_name "$dev" NVIDIA) ;;
+      0x1002) name=$(drm_name "$dev" AMD) ;;
+      *) continue ;;
+    esac
+    rec other "$name" "" "" "" "" "" ""
+    return 0
+  done
+  return 1
+}
+
+gpu_record() {
+  gpu_nvidia || gpu_amd || gpu_named
+}
+
+# ---------------------------------------------------------------------- fan
+
+# Fans hang off hwmon on every board lm-sensors supports, and the fastest one is
+# the one worth showing. ThinkPads keep theirs in the ACPI fan interface instead,
+# with no hwmon node of their own. A record is:
+#   rpm<sep>label<sep>mode<sep>rpm2<sep>mode2
+# where the last two are empty unless a source reports a second fan (the EC on
+# this machine does).
+fan_probe() {
+  local hw name f v best="" label="" line mode="" rpm2="" mode2="" pair
+  for hw in /sys/class/hwmon/hwmon*; do
+    name=$(cat "$hw/name" 2>/dev/null) || continue
+    for f in "$hw"/fan*_input; do
+      [[ -r $f ]] || continue
+      v=$(<"$f" 2>/dev/null) || continue
+      [[ $v =~ ^[0-9]+$ ]] || continue
+      (( v > 0 )) || continue
+      if [[ -z $best ]] || (( v > best )); then
+        best=$v
+        label=$name
+      fi
+    done
+  done
+  if [[ -z $best ]]; then
+    pair=$(ec_fans) && [[ -n $pair ]] && {
+      # Empty means "that fan did not answer", which is different from a real 0.
+      IFS=$'\x1f' read -r best mode rpm2 mode2 <<<"$pair"
+      label=ec
+    }
+  fi
+  if [[ -z $best && -r /proc/acpi/ibm/fan ]]; then
+    line=$(awk '/^speed:/ { print $2 }' /proc/acpi/ibm/fan 2>/dev/null)
+    if [[ $line =~ ^[0-9]+$ ]] && (( line > 0 )); then
+      best=$line
+      label=thinkpad
+    fi
+  fi
+  if [[ -n $best || -n $rpm2 ]]; then
+    rec "$best" "$(plain "$label")" "$mode" "$rpm2" "$mode2"
+  fi
+}
+
+# One "<rpm|na> <auto|max>" line per fan, as published by the root service.
+# Both the current two-line file and the older single-line one are understood.
+ec_fans() { # "rpmA<sep>modeA<sep>rpmB<sep>modeB"
+  local out rpm mode rpm2 mode2 candidate line i
+  for candidate in "$ec_published" "${XDG_RUNTIME_DIR:-}/zsh-system-monitor/fan"; do
+    [[ -n $candidate && -r $candidate ]] || continue
+    out=$(head -c 128 "$candidate" 2>/dev/null) || continue
+    i=0
+    while IFS= read -r line; do
+      [[ -n $line ]] || continue
+      read -r rpm mode <<<"$line"
+      # A publisher from before the cooling mode existed writes the RPM alone.
+      # Leave the mode empty then rather than claiming "automatic" while the fan
+      # sits in maximum cooling.
+      [[ ${mode:-} == max || ${mode:-} == auto ]] || mode=""
+      [[ $rpm =~ ^[0-9]+$ ]] || rpm=""
+      if (( i == 0 )); then
+        rpmA=${rpm:-}
+        modeA=${mode:-}
+      else
+        rpmB=${rpm:-}
+        modeB=${mode:-}
+      fi
+      i=$((i + 1))
+    done <<<"$out"
+    if [[ -n ${rpmA:-} || -n ${rpmB:-} ]]; then
+      printf '%s%s%s%s%s%s%s' "${rpmA:-}" "$sep" "${modeA:-}" "$sep" "${rpmB:-}" "$sep" "${modeB:-}"
+      return 0
+    fi
+  done
+  # The self-test runs the reader in place, without a service publishing for it.
+  [[ -n ${ZSH_EC_FAN_DIRECT:-} ]] || return 1
+  out=$(timeout 2 "$ec_helper" 2>/dev/null) || return 1
+  i=0
+  rpmA=""; modeA=""; rpmB=""; modeB=""
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    read -r rpm mode <<<"$line"
+    [[ ${mode:-} == max || ${mode:-} == auto ]] || mode=""
+    [[ $rpm =~ ^[0-9]+$ ]] || rpm=""
+    if (( i == 0 )); then rpmA=${rpm:-}; modeA=${mode:-}; else rpmB=${rpm:-}; modeB=${mode:-}; fi
+    i=$((i + 1))
+  done <<<"$out"
+  [[ -n ${rpmA:-} || -n ${rpmB:-} ]] || return 1
+  printf '%s%s%s%s%s%s%s' "${rpmA:-}" "$sep" "${modeA:-}" "$sep" "${rpmB:-}" "$sep" "${modeB:-}"
+}
+
+# The bridge's richer state: thermal mode, power source, fan-full-speed and
+# charge-while-off flags, and CPU/GPU fans with their roles. One tab-separated
+# line, "null" for anything the bridge did not report.
+ec_state() {
+  local candidate
+  for candidate in "$ec_state_file" "${XDG_RUNTIME_DIR:-}/zsh-system-monitor/state"; do
+    [[ -n $candidate && -r $candidate ]] || continue
+    jq -r '[
+        (.mode // "null"), (.power // "null"), (.fanfull // "null"), (.aou // "null"),
+        (.cpuFan // "null"), (.gpuFan // "null"), (.fanMode // "null"),
+        (if ((.oc.core | type) == "number") and ((.oc.mem | type) == "number")
+           then {core: .oc.core, mem: .oc.mem} else null end | tostring),
+        ((.wcharge // "null") | tostring),
+        ((.lighting // null) | tojson)
+      ] | map(tostring) | @tsv' "$candidate" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# True when this is a machine whose tachometer lives in the embedded controller
+# (ec_sys publishes it, the module is loaded) but no reading arrived, so the
+# panel can offer the reader instead of claiming there is no sensor at all.
+# /sys/module is world-readable; EC RAM itself is not.
+ec_fan_hint() {
+  [[ -d /sys/module/ec_sys ]]
+}
+
+# ---------------------------------------------------------------- battery
+
+# Straight from sysfs: cheap, no process, and the numbers the vendor app shows
+# (percentage, state, rate, design/full capacity, cycles).
+battery_json() {
+  local dir cap status power cur volt full design health cycles
+  for dir in /sys/class/power_supply/BAT* /sys/class/power_supply/battery; do
+    [[ -d $dir ]] || continue
+    [[ -r $dir/capacity ]] || continue
+    cap=$(<"$dir/capacity") || cap=""
+    status=$(cat "$dir/status" 2>/dev/null) || status=""
+    # Watts: power_now is uW on firmware that has it; otherwise current (uA)
+    # times voltage (uV) is picowatts.
+    power=$(cat "$dir/power_now" 2>/dev/null) || power=""
+    if [[ ! $power =~ ^[0-9]+$ ]]; then
+      cur=$(cat "$dir/current_now" 2>/dev/null) || cur=""
+      volt=$(cat "$dir/voltage_now" 2>/dev/null) || volt=""
+      if [[ $cur =~ ^[0-9]+$ && $volt =~ ^[0-9]+$ ]]; then
+        power=$(( cur * volt / 1000000000000 ))
+      else
+        power=""
+      fi
+    fi
+    # Health: the charge/energy the pack holds now against its design value.
+    full=$(cat "$dir/charge_full" 2>/dev/null) || full=""
+    design=$(cat "$dir/charge_full_design" 2>/dev/null) || design=""
+    if [[ ! $full =~ ^[0-9]+$ || ! $design =~ ^[0-9]+$ ]]; then
+      full=$(cat "$dir/energy_full" 2>/dev/null) || full=""
+      design=$(cat "$dir/energy_full_design" 2>/dev/null) || design=""
+    fi
+    health=$(awk -v f="$full" -v d="$design" 'BEGIN {
+      if (f ~ /^[0-9]+$/ && d ~ /^[0-9]+$/ && d > 0) printf "%.1f", 100 * f / d
+    }')
+    cycles=$(cat "$dir/cycle_count" 2>/dev/null) || cycles=""
+    printf '{"capacity":%s,"state":"%s","power":%s,"health":%s,"cycles":%s}' \
+      "$(json_num "$cap")" "$(plain "$status")" "$(json_num "$power")" \
+      "$(json_num "$health")" "$(json_num "$cycles")"
+    return 0
+  done
+  printf 'null'
+}
+
+# ------------------------------------------------------------------ display
+
+# The vendor app's 标准 / 护眼 / 夜间 modes are a colour temperature and a dim
+# overlay window. Linux already has the colour temperature: Omarchy's night
+# light (hyprsunset). Its current value is what the panel maps back to a mode.
+display_json() {
+  local out temp
+  out=$(timeout 2 hyprctl hyprsunset temperature 2>/dev/null) || out=""
+  temp=$(grep -oE '[0-9]{3,5}' <<<"$out" | head -n 1)
+  if [[ $temp =~ ^[0-9]+$ ]]; then
+    printf '{"temperature":%s}' "$temp"
+  else
+    printf 'null'
+  fi
+}
+
+# ------------------------------------------------------------------- memory
+
+mem_probe() { # "usage<sep>usedGb<sep>totalGb"
+  awk -v sep="$sep" '
+    /^MemTotal:/ { total = $2 }
+    /^MemAvailable:/ { avail = $2 }
+    END {
+      if (total > 0 && avail > 0) {
+        used = total - avail
+        printf "%.1f%s%.1f%s%.1f", used * 100 / total, sep, used / 1048576, sep, total / 1048576
+      }
+    }' /proc/meminfo 2>/dev/null
+}
+
+# ------------------------------------------------------------------ self-test
+
+# Runs the real script against injected GPU data, so the parsing, the record
+# separator, and plain() are exercised without touching this machine.
+self_test() {
+  local tmp out code name
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' RETURN
+
+  fail() {
+    echo "sysstat self-test failed: $*" >&2
+    exit 1
+  }
+
+  assert() { # payload, jq filter, what
+    jq -e "$2" <<<"$1" >/dev/null 2>&1 || {
+      printf '%s\n' "$1" >&2
+      fail "$3"
+    }
+  }
+
+  # A name shaped like markup, a comma inside the name, and the N/A fan a laptop
+  # reports must all come through intact.
+  out=$(SYSSTAT_NVIDIA_CSV='<img src="https://example.invalid/t.png"> NVIDIA &amp; Co, 12, 55, N/A, 20.5, 512, 8192' \
+    XDG_RUNTIME_DIR="$tmp" bash "$0") || fail "injected run exited non-zero"
+  assert "$out" '.gpu.usage == 12 and .gpu.temp == 55' "injected numbers were not parsed"
+  assert "$out" '.gpu.fan == null' "N/A fan speed became a number"
+  assert "$out" '.gpu.power == 20.5 and .gpu.vramUsed == 512 and .gpu.vramTotal == 8192' \
+    "injected power or VRAM were misaligned"
+  assert "$out" '.gpu.name | test("[<>&\"\\\\\\\\]") | not' "markup survived in the GPU name"
+  assert "$out" '.gpu.name | test("NVIDIA amp; Co")' "the GPU name lost its text"
+  assert "$out" '.gpu.name | test("RTX|NVIDIA")' "the GPU name lost its words"
+  assert "$out" '.gpu.name | length <= 64' "the GPU name was not capped"
+  assert "$out" '.cpu.usage >= 0 and .cpu.usage <= 100 and .cpu.cores > 0' "cpu readings are invalid"
+  assert "$out" '(.fan == null) or (.fan.rpm > 0)' "the fan reading is invalid"
+  assert "$out" '.memory.usage > 0 and .memory.totalGb > 0' "memory readings are invalid"
+
+  # An empty field in the middle must not shift the fields after it.
+  out=$(SYSSTAT_NVIDIA_CSV='RTX, 3, 40, , 9, 100, 200' XDG_RUNTIME_DIR="$tmp" bash "$0")
+  assert "$out" '.gpu.name == "RTX" and .gpu.fan == null and .gpu.vramTotal == 200' \
+    "an empty record field shifted its neighbours"
+
+  # The embedded-controller reader: the tachometer registers decode the same way
+  # on a fixture as on the real EC, including the second register pair and a
+  # stopped fan.
+  local dir reader fixture publisher published probe request_dir
+  dir=$(dirname "$(readlink -f "$0")")
+
+  make_fixture() { # path lo hi lo2 hi2 [cooling-mode byte at 0x0A]
+    local out=$1 lo=$2 hi=$3 lo2=$4 hi2=$5 mode=${6:-0} i byte
+    : > "$out"
+    for ((i = 0; i < 256; i++)); do
+      case $i in
+        10) byte=$mode ;;
+        117) byte=$lo ;;
+        118) byte=$hi ;;
+        119) byte=$lo2 ;;
+        120) byte=$hi2 ;;
+        *) byte=0 ;;
+      esac
+      printf '%b' "\\$(printf '%03o' "$byte")"
+    done > "$out"
+  }
+
+  make_fixture "$tmp/ec-both" 170 5 170 5 32     # 1450 RPM on both, EC 0x0A = maximum cooling
+  out=$(ZSH_EC_IO="$tmp/ec-both" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a valid fixture"
+  [[ $out == $'1450 max\n1450 max' ]] || fail "the EC reader printed '$out'"
+
+  # Two different fans in the two register pairs is the case this machine is in.
+  make_fixture "$tmp/ec-two" 170 5 212 3         # 1450 and 980 RPM
+  out=$(ZSH_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a two-fan fixture"
+  [[ $out == $'1450 auto\n980 auto' ]] || fail "the two fans read '$out'"
+  probe=$(ZSH_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm" --probe) || fail "--probe failed"
+  grep -q 'fan1 (0x75/0x76) = 1450 RPM' <<<"$probe" || fail "--probe printed the wrong fan 1"
+  grep -q 'fan2 (0x77/0x78) = 980 RPM' <<<"$probe" || fail "--probe printed the wrong fan 2"
+
+  make_fixture "$tmp/ec-stopped" 0 0 0 0
+  out=$(ZSH_EC_IO="$tmp/ec-stopped" bash "$dir/ec-fan-rpm") || fail "a stopped fan should read 0, not fail"
+  [[ $out == $'0 auto\n0 auto' ]] || fail "a stopped pair read '$out'"
+
+  # A 16-bit overflow on one fan must not poison the other.
+  make_fixture "$tmp/ec-bogus" 255 255 212 3
+  out=$(ZSH_EC_IO="$tmp/ec-bogus" bash "$dir/ec-fan-rpm") || fail "a bogus fan reading should not fail the whole read"
+  [[ $out == $'na auto\n980 auto' ]] || fail "a bogus fan pair read '$out'"
+
+  # The publisher the root service runs: one round writes an atomic, readable
+  # file with one line per fan.
+  make_fixture "$tmp/ec-pub" 170 5 212 3 32
+  ZSH_EC_IO="$tmp/ec-pub" ZSH_EC_PUBLISH_DIR="$tmp/publish" \
+    bash "$dir/ec-fan-rpm" --publish 0.2 &
+  publisher=$!
+  published=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ -s $tmp/publish/fan ]] && { published=$(cat "$tmp/publish/fan"); break; }
+    sleep 0.1
+  done
+  kill "$publisher" 2>/dev/null || true
+  wait "$publisher" 2>/dev/null || true
+  [[ $published == $'1450 max\n980 max' ]] || fail "the publisher wrote '$published'"
+
+  # The widget reads that published file and labels the readings as the EC's.
+  printf '1450 max\n980 max\n' > "$tmp/published-two"
+  out=$(ZSH_EC_PUBLISHED="$tmp/published-two" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan.rpm == 1450 and .fan.mode == "max" and .fan.label == "ec"' \
+    "the first published fan did not reach the payload"
+  assert "$out" '.fan2.rpm == 980 and .fan2.mode == "max"' "the second published fan did not reach the payload"
+  assert "$out" '.ecReader == true and .ecFan == false' "a published reading should mark the reader as installed"
+
+  # An older single-line publisher must still work, with no second fan invented.
+  printf '1875\n' > "$tmp/published-one"
+  out=$(ZSH_EC_PUBLISHED="$tmp/published-one" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan.rpm == 1875 and .fan.mode == null and .fan2 == null' \
+    "a single-line publisher should yield one fan with no mode"
+
+  # Junk in the published file must not become a fan reading.
+  printf 'not a number\n' > "$tmp/published-junk"
+  out=$(ZSH_EC_PUBLISHED="$tmp/published-junk" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan == null and .fan2 == null' "a junk published reading was accepted"
+
+  # The direct-run path the tests use when no service is publishing.
+  printf '#!/bin/bash\nprintf "1875 auto\\n1200 auto\\n"\n' > "$tmp/ec-reader"
+  chmod 755 "$tmp/ec-reader"
+  out=$(ZSH_EC_FAN_DIRECT=1 ZSH_EC_FAN_HELPER="$tmp/ec-reader" \
+    ZSH_EC_PUBLISHED="$tmp/none" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan.rpm == 1875 and .fan2.rpm == 1200 and .fan.label == "ec"' \
+    "the reader's two RPMs did not reach the payload"
+
+  make_fixture "$tmp/ec-stopped2" 0 0 0 0
+  printf '#!/bin/bash\nZSH_EC_IO=%s exec %s\n' "$tmp/ec-stopped2" "$dir/ec-fan-rpm" > "$tmp/ec-reader-stopped"
+  chmod 755 "$tmp/ec-reader-stopped"
+  out=$(ZSH_EC_FAN_DIRECT=1 ZSH_EC_FAN_HELPER="$tmp/ec-reader-stopped" \
+    ZSH_EC_PUBLISHED="$tmp/none" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan.rpm == 0' "a stopped EC fan did not reach the payload"
+
+  # The bridge's state file is authoritative: it names the fans and carries the
+  # control-center fields.
+  cat > "$tmp/state" <<JSON
+{"mode":3,"power":3,"fanfull":1,"aou":0,"cpuFan":2301,"gpuFan":2321,
+ "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},"wcharge":1,"ts":1}
+JSON
+  out=$(ZSH_EC_STATE="$tmp/state" ZSH_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan.rpm == 2301 and .fan.role == "cpu"' "the CPU fan did not come from the bridge state"
+  assert "$out" '.fan2.rpm == 2321 and .fan2.role == "gpu"' "the GPU fan did not come from the bridge state"
+  assert "$out" '.fan.mode == "max"' "the cooling-mode latch did not come from the bridge state"
+  assert "$out" '.ec.mode == 3 and .ec.power == 3 and .ec.fanfull == 1 and .ec.aou == 0' \
+    "the control-center fields did not come from the bridge state"
+  assert "$out" '.ec.oc == {"core":100,"mem":400} and .ec.wcharge == 1' \
+    "GPU offsets and the remembered wireless charge did not reach the payload"
+
+  # A state file with junk must not invent a fan or a mode.
+  printf '{"mode":9,"cpuFan":"x","gpuFan":null}\n' > "$tmp/state-junk"
+  out=$(ZSH_EC_STATE="$tmp/state-junk" ZSH_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.fan == null and .fan2 == null' "junk bridge state was trusted"
+
+  # ec-command: whitelisted names become a request file, anything else is refused.
+  request_dir="$tmp/zsh-system-monitor/cmd"
+  XDG_RUNTIME_DIR="$tmp" bash "$dir/ec-command" mode-2 || fail "ec-command refused a valid name"
+  XDG_RUNTIME_DIR="$tmp" bash "$dir/ec-command" oc-on || fail "ec-command refused oc-on"
+  [[ -f $request_dir/mode-2 ]] || fail "ec-command did not create the request file"
+  if XDG_RUNTIME_DIR="$tmp" bash "$dir/ec-command" "mode-9; rm -rf /" >/dev/null 2>&1; then
+    fail "ec-command accepted a name outside the table"
+  fi
+  [[ ! -e $request_dir/mode-9* ]] || fail "ec-command created a file for a rejected name"
+
+  # Two polls in a row: the second reads the counters the first stored.
+  out=$(XDG_RUNTIME_DIR="$tmp" bash "$0")
+  [[ -f $tmp/zsh.system-monitor-$(id -u)/cpu.stat ]] || fail "cpu state file was not written"
+  assert "$out" '.cpu.usage != null and .cpu.usage >= 0 and .cpu.usage <= 100' \
+    "the stored counters did not produce a usage figure"
+
+  set +e
+  XDG_RUNTIME_DIR="$tmp" bash "$0" --bogus >/dev/null 2>&1
+  code=$?
+  set -e
+  [[ $code -eq 2 ]] || fail "unknown argument was accepted"
+
+  # The widget's Text and tooltip sinks depend on Model.plain(), so its
+  # regression test rides along whenever node can run it.
+  if command -v node >/dev/null 2>&1; then
+    node "$(dirname "$(readlink -f "$0")")/test/model.js" >/dev/null || fail "test/model.js failed"
+  else
+    echo "sysstat self-test: node not found, skipped test/model.js" >&2
+  fi
+
+  echo "sysstat self-test ok"
+}
+
+# --------------------------------------------------------------------- main
+
+main() {
+  local usage temp load cores cpu_json gpu_json fan_json mem_json record
+  local gvendor gname gutil gtemp gfan gpower gused gtotal
+  local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
+  local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
+    ec_fan_mode ec_oc ec_wcharge ec_lighting
+
+  usage=$(cpu_usage)
+  temp=$(cpu_temp)
+  load=$(cpu_load)
+  cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+  [[ $cores =~ ^[0-9]+$ ]] || cores=""
+
+  cpu_json=$(printf '{"usage":%s,"temp":%s,"load":[%s],"cores":%s}' \
+    "$(json_num "${usage:-}")" \
+    "$(json_num "${temp:-}")" \
+    "$(printf '%s' "${load:-}" | awk '{ printf "%s,%s,%s", ($1 == "" ? "null" : $1), ($2 == "" ? "null" : $2), ($3 == "" ? "null" : $3) }')" \
+    "$(json_num "${cores:-}")")
+
+  gpu_json="null"
+  record=$(gpu_record)
+  if [[ -n $record ]]; then
+    IFS=$'\x1f' read -r gvendor gname gutil gtemp gfan gpower gused gtotal <<<"$record"
+    gpu_json=$(printf '{"vendor":"%s","name":"%s","usage":%s,"temp":%s,"fan":%s,"power":%s,"vramUsed":%s,"vramTotal":%s}' \
+      "$(plain "$gvendor")" "$(plain "$gname")" \
+      "$(json_num "$(norm "$gutil")")" \
+      "$(json_num "$(norm "$gtemp")")" \
+      "$(json_num "$(norm "$gfan")")" \
+      "$(json_num "$(norm "$gpower")")" \
+      "$(json_num "$(norm "$gused")")" \
+      "$(json_num "$(norm "$gtotal")")")
+  fi
+
+  fan_json="null"
+  fan2_json="null"
+  ec_json="null"
+  ec_reader_ok=false
+  record=$(fan_probe)
+  if [[ -n $record ]]; then
+    IFS=$'\x1f' read -r frpm flabel fmode frpm2 fmode2 <<<"$record"
+    [[ $flabel == ec ]] && ec_reader_ok=true
+    if [[ -n ${frpm:-} ]]; then
+      fan_json=$(printf '{"rpm":%s,"label":"%s","mode":%s}' \
+        "$(json_num "${frpm:-}")" "$(plain "$flabel")" \
+        "$([[ ${fmode:-} == max || ${fmode:-} == auto ]] && printf '"%s"' "$fmode" || printf 'null')")
+    fi
+    if [[ -n ${frpm2:-} ]]; then
+      fan2_json=$(printf '{"rpm":%s,"label":"%s","mode":%s}' \
+        "$(json_num "${frpm2:-}")" "$(plain "$flabel")" \
+        "$([[ ${fmode2:-} == max || ${fmode2:-} == auto ]] && printf '"%s"' "$fmode2" || printf 'null')")
+    fi
+  fi
+
+  # The bridge knows more than the fan file: which fan is the CPU's, the thermal
+  # mode, the power source, and the two toggles. When it is installed its state
+  # is authoritative for all of it.
+  ec_mode=null ec_power=null ec_fanfull=null ec_aou=null
+  if state_line=$(ec_state) && [[ -n $state_line ]]; then
+    IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
+      ec_fan_mode ec_oc ec_wcharge ec_lighting <<<"$state_line"
+    ec_reader_ok=true
+    if [[ $ec_cpu_fan =~ ^[0-9]+$ ]]; then
+      fan_json=$(printf '{"rpm":%s,"label":"ec","role":"cpu","mode":%s}' \
+        "$ec_cpu_fan" \
+        "$([[ $ec_fan_mode == max || $ec_fan_mode == auto ]] && printf '"%s"' "$ec_fan_mode" || printf 'null')")
+    fi
+    if [[ $ec_gpu_fan =~ ^[0-9]+$ ]]; then
+      fan2_json=$(printf '{"rpm":%s,"label":"ec","role":"gpu","mode":%s}' \
+        "$ec_gpu_fan" \
+        "$([[ $ec_fan_mode == max || $ec_fan_mode == auto ]] && printf '"%s"' "$ec_fan_mode" || printf 'null')")
+    fi
+    [[ $ec_oc == null ]] || [[ $ec_oc =~ ^\{.*\}$ ]] || ec_oc=null
+    [[ $ec_wcharge =~ ^[0-9]+$ ]] || ec_wcharge=null
+    [[ $ec_lighting =~ ^\{.*\}$ ]] || ec_lighting=null
+    ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"wcharge":%s,"lighting":%s}' \
+      "$(json_num "$ec_mode")" "$(json_num "$ec_power")" \
+      "$(json_num "$ec_fanfull")" "$(json_num "$ec_aou")" \
+      "$ec_oc" "$ec_wcharge" "$ec_lighting")
+  fi
+
+  battery=$(battery_json)
+  display=$(display_json)
+
+  mem_json="null"
+  record=$(mem_probe)
+  if [[ -n $record ]]; then
+    IFS=$'\x1f' read -r musage mused mtotal <<<"$record"
+    mem_json=$(printf '{"usage":%s,"usedGb":%s,"totalGb":%s}' \
+      "$(json_num "${musage:-}")" "$(json_num "${mused:-}")" "$(json_num "${mtotal:-}")")
+  fi
+
+  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"ts":%s}\n' \
+    "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
+    "$([[ $fan_json == null ]] && ec_fan_hint && echo true || echo false)" \
+    "$ec_reader_ok" \
+    "$battery" "$display" "$mem_json" "$(date +%s)"
+}
+
+# Only this line is the payload; a probe that printed a warning on stderr is
+# ignored by the widget, which reads stdout alone.
+case ${1:-} in
+  "") main ;;
+  --self-test) self_test ;;
+  *)
+    echo "usage: sysstat [--self-test]" >&2
+    exit 2
+    ;;
+esac
+exit 0

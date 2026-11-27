@@ -1,0 +1,44 @@
+#!/bin/bash
+
+# Send one whitelisted action to the EC bridge (the root service installed by
+# install-fan-reader). The protocol is the file name: the bridge has a fixed
+# table, so nothing here is interpreted as a command line.
+#
+#   ec-command mode-1 | mode-2 | mode-3        office / gaming / turbo
+#   ec-command fanfull-on | fanfull-off        fan full speed
+#   ec-command aou-on | aou-off                charge while off (AOU)
+#   ec-command wcharge-on | wcharge-off        wireless charging (write-only)
+#   ec-command oc-on | oc-off                  GPU clock offsets (NVML)
+#   ec-command winlock-on | winlock-off        Windows-key lock
+#   ec-command kbdled-on | kbdled-off          keyboard light always on / 30 s
+#   ec-command light-on | light-off            lighting master switch
+#   ec-command light-reset                     reset the lighting controller
+
+set -euo pipefail
+
+name=${1:-}
+case $name in
+  mode-1 | mode-2 | mode-3 | fanfull-on | fanfull-off | aou-on | aou-off | \
+    wcharge-on | wcharge-off | oc-on | oc-off | \
+    winlock-on | winlock-off | kbdled-on | kbdled-off | \
+    light-on | light-off | light-reset) ;;
+  *)
+    echo "ec-command: unknown command '${name}'" >&2
+    exit 2
+    ;;
+esac
+
+dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zsh-system-monitor/cmd
+if ! mkdir -p "$dir" 2>/dev/null; then
+  echo "ec-command: cannot create $dir" >&2
+  exit 1
+fi
+
+# A temp name then a rename, so the bridge never sees a half-made request and
+# never acts on a partially written name.
+tmp=$dir/.request.$$.$RANDOM
+: > "$tmp" || exit 1
+if ! mv -f -- "$tmp" "$dir/$name"; then
+  rm -f -- "$tmp"
+  exit 1
+fi

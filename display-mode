@@ -1,0 +1,50 @@
+#!/bin/bash
+
+# 标准 / 护眼 / 夜间 — the vendor app's three display modes, rebuilt on what Linux
+# already has instead of its fullscreen black overlay: the colour temperature of
+# Omarchy's night light (hyprsunset).
+#
+#   display-mode standard     6500 K (neutral)
+#   display-mode eye          5000 K
+#   display-mode night        3500 K
+
+set -uo pipefail
+
+mode=${1:-}
+
+# hyprsunset is Omarchy's own daemon; start it the way Omarchy does rather than
+# launching a second copy.
+start_filter() {
+  pgrep -x hyprsunset >/dev/null && return 0
+  omarchy toggle nightlight >/dev/null 2>&1 || return 1
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    hyprctl hyprsunset temperature >/dev/null 2>&1 && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+case $mode in
+  standard)
+    # 6500 K is hyprsunset's neutral default. Setting it (rather than `identity`)
+    # keeps the reported temperature meaningful, which is what the panel maps
+    # back to the active mode.
+    if pgrep -x hyprsunset >/dev/null; then
+      hyprctl hyprsunset temperature 6500 >/dev/null 2>&1 ||
+        hyprctl hyprsunset identity >/dev/null 2>&1
+    fi
+    ;;
+  eye)
+    start_filter || exit 1
+    hyprctl hyprsunset temperature 5000 >/dev/null
+    ;;
+  night)
+    start_filter || exit 1
+    hyprctl hyprsunset temperature 3500 >/dev/null
+    ;;
+  *)
+    echo "usage: display-mode standard|eye|night" >&2
+    exit 2
+    ;;
+esac
