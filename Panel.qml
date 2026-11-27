@@ -104,7 +104,10 @@ Panel {
   function screenOff() {
     let p = screenOffProc
     if (p.running) return
-    p.command = ["hyprctl", "dispatch", "dpms", "off"]
+    // Hyprland 0.56's Lua API: dpms is a dispatcher object, so it has to go
+    // through hl.dispatch with {state=...}. "hyprctl dispatch dpms off" is a
+    // syntax error there and quietly does nothing.
+    p.command = ["hyprctl", "eval", "hl.dispatch(hl.dsp.dpms{action=\"off\"})"]
     p.running = true
   }
 
@@ -221,6 +224,16 @@ Panel {
     if (effect === 5) return strings.t("light.eff5")
     if (effect === 6) return strings.t("light.eff6")
     return strings.t("light.eff7")
+  }
+
+  function batteryStateText(state) {
+    var _lang = strings.language
+    if (state === "fully-charged") return strings.t("battery.stateFull")
+    if (state === "charging") return strings.t("battery.stateCharging")
+    if (state === "discharging") return strings.t("battery.stateDischarging")
+    if (state === "not-charging") return strings.t("battery.stateNotCharging")
+    if (state === "empty") return strings.t("battery.stateEmpty")
+    return strings.t("battery.stateUnknown")
   }
 
   function memoryText() {
@@ -382,6 +395,7 @@ Panel {
     function oc(on: string): string { root.sendEcCommand(on === "true" ? "oc-on" : "oc-off"); return "ok" }
     function wcharge(on: string): string { root.sendEcCommand(on === "true" ? "wcharge-on" : "wcharge-off"); return "ok" }
     function displayMode(mode: string): string { root.setDisplayMode(mode); return "ok" }
+    function screenOff(): void { root.screenOff() }
     function installReader(): void { root.manageFanReader(false) }
     function uninstallReader(): void { root.manageFanReader(true) }
   }
@@ -1043,7 +1057,7 @@ Panel {
             visible: root.battery !== null
             label: strings.t("battery.level")
             value: root.battery ? root.percent(root.battery.capacity) : ""
-            split: root.battery ? root.battery.state : ""
+            split: root.battery ? batteryStateText(root.battery.state) : ""
             fraction: root.battery ? root.battery.capacity / 100 : 0
           }
 

@@ -79,5 +79,11 @@
   "light.bright": "亮",
   "light.off": "关灯",
   "light.kbdled": "键盘灯常亮",
-  "light.winlock": "Win 键锁定"
+  "light.winlock": "Win 键锁定",
+  "battery.stateFull": "已充满",
+  "battery.stateCharging": "充电中",
+  "battery.stateDischarging": "放电中",
+  "battery.stateNotCharging": "未充电",
+  "battery.stateEmpty": "电量耗尽",
+  "battery.stateUnknown": "未知"
 }

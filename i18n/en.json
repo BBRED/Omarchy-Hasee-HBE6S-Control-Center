@@ -79,5 +79,11 @@
   "light.bright": "Bright",
   "light.off": "Turn off",
   "light.kbdled": "Keyboard light always on",
-  "light.winlock": "Windows-key lock"
+  "light.winlock": "Windows-key lock",
+  "battery.stateFull": "Fully charged",
+  "battery.stateCharging": "Charging",
+  "battery.stateDischarging": "Discharging",
+  "battery.stateNotCharging": "Not charging",
+  "battery.stateEmpty": "Empty",
+  "battery.stateUnknown": "Unknown"
 }

@@ -366,6 +366,31 @@ ec_fan_hint() {
 # Straight from sysfs: cheap, no process, and the numbers the vendor app shows
 # (percentage, state, rate, design/full capacity, cycles).
 battery_json() {
+  # UPower's state wording is the one the shell's own power panel uses: at 95%
+  # with the adapter attached the EC stops charging, which sysfs reports as
+  # "Not charging" but UPower calls "fully-charged".
+  local out pct state rate cycles
+  if command -v omarchy-battery-status >/dev/null 2>&1; then
+    out=$(timeout 2 omarchy-battery-status --shell 2>/dev/null) || out=""
+    if [[ -n $out ]]; then
+      pct=$(awk -F'\t' '$1=="percentage"{gsub("%","",$2);print $2}' <<<"$out")
+      state=$(awk -F'\t' '$1=="state"{print $2}' <<<"$out")
+      rate=$(awk -F'\t' '$1=="rate"{gsub("W","",$2);print $2}' <<<"$out")
+      cycles=$(awk -F'\t' '$1=="cycles"{print $2}' <<<"$out")
+      if [[ $pct =~ ^[0-9]+$ && -n $state ]]; then
+        full=$(cat /sys/class/power_supply/BAT1/charge_full 2>/dev/null) || full=""
+        design=$(cat /sys/class/power_supply/BAT1/charge_full_design 2>/dev/null) || design=""
+        health=""
+        if [[ $full =~ ^[0-9]+$ && $design =~ ^[0-9]+$ && $design -gt 0 ]]; then
+          health=$(awk -v f="$full" -v d="$design" 'BEGIN{printf "%.1f",100*f/d}')
+        fi
+        printf '{"capacity":%s,"state":"%s","power":%s,"health":%s,"cycles":%s}' \
+          "$pct" "$(plain "$state")" "$(json_num "$rate")" "$(json_num "$health")" "$(json_num "$cycles")"
+        return 0
+      fi
+    fi
+  fi
+
   local dir cap status power cur volt full design health cycles
   for dir in /sys/class/power_supply/BAT* /sys/class/power_supply/battery; do
     [[ -d $dir ]] || continue
