@@ -155,7 +155,7 @@ Report layout, from the disassembly of the exports:
 
 | `report[0..1]` | meaning | payload |
 |---|---|---|
-| `01 C0` | lighting power | `[2]=zone`, `[3]=1/0` |
+| `01 C0` | lighting power | `[2..3]` = a 16-bit power word (little endian); each zone owns two bits of it — keyboard `0x0003`, logo `0x000C`, left side `0x0030`, right side `0x00C0`. Opening sets the zone's bits, closing clears them, and the whole word is sent. The vendor's initial value is `0x0070` (logo and side strips on, keyboard lighting off). |
 | `03 C0` | set RGB | `[2]=zone`, `[4]=effect\|0x80`, `[5]=[6]=brightness`, `[7]=(orientation<<4)\|speed`, `[8..10]=r,g,b`, `[11..13]=background rgb` |
 | `03 E0` | read RGB | `[2]=zone`, `[4]=effect`; reply is `03 E0 zone … effect brightness … (orientation<<4)\|speed r g b` |
 | `07 C0` | Windows-key lock | `[2]=1/0` |
@@ -182,6 +182,17 @@ firmware limit, not something a driver can clear.
 Win lock and keyboard-light-always-on have no read command in the firmware, so
 the panel shows the last value that was set — the same limitation the vendor app
 has (it persists them in its own config file).
+
+### Two things worth knowing about the lighting protocol
+
+- **Brightness 0 is what makes a zone dark.** The power bits alone do not dim
+  anything: `light-off` clears the bits *and* writes brightness 0 for every
+  zone. Setting a zone's brightness while its bits are clear leaves it dark.
+- **The power word cannot be read back.** The firmware has no command for it,
+  so the bridge mirrors it locally and starts from the vendor's `0x0070`. The
+  same is true of the selected lighting effect: the RGB read replies only echo
+  the effect slot that was asked for, so the selection is remembered per zone
+  in `/run/zsh-system-monitor/light-effects.json`.
 
 ### Deliberately not ported
 

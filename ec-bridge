@@ -322,6 +322,7 @@ class Lighting:
         self.tried = False
         self.blocked_until = 0.0
         self.last_write = 0.0
+        self._power_word = None
 
     def discover(self):
         """The keyboard's vendor collection, found from its report descriptor.
@@ -521,16 +522,78 @@ class Lighting:
 
     # -- actions ---------------------------------------------------------
 
+    # Each zone owns two bits of a 16-bit power word that travels in
+    # report[2..3] (little endian). Open sets the zone's bits, Close clears
+    # them -- the vendor keeps that word in memory and sends the *result*.
+    # Sending "zone" in report[2] instead (which is what a reading of the
+    # disassembly suggests at first glance) sets bit 0, which is the
+    # keyboard's bit, and leaves the lights on for good.
+    POWER_BITS = {0: 0x0003, 1: 0x000C, 2: 0x0030, 3: 0x00C0}
+    # The vendor's own initial state: logo and both side strips on, keyboard
+    # lighting off.
+    POWER_DEFAULT = 0x0070
+
     def power(self, zone, on):
+        """Turn one zone's lighting on or off.
+
+        The report carries a 16-bit power word in report[2..3] (little endian)
+        and each zone owns two bits of it: keyboard 0x0003, logo 0x000C, left
+        side 0x0030, right side 0x00C0. Opening sets the zone's bits, closing
+        clears them, and the *whole word* is sent -- the controller keeps no
+        per-zone state of its own.
+
+        The controller does not read the word back, so it is mirrored here and
+        the vendor's initial value (0x0070) is the starting point.
+        """
+        if zone not in self.POWER_BITS:
+            return False
+        word = self.power_word()
+        mask = self.POWER_BITS[zone]
+        word = (word | mask) if on else (word & ~mask)
+        return self.set_power_word(word)
+
+    def power_word(self):
+        """The controller's current power word, remembered across calls.
+
+        The firmware does not report it, so it starts from the vendor's own
+        initial value (0x70: logo and side lights on, keyboard off) and is
+        updated locally whenever this daemon changes it.
+        """
+        if self._power_word is None:
+            self._power_word = 0x0070
+        return self._power_word
+
+    def set_power_word(self, word):
+        """Apply a whole power word: 0x0070 is the vendor's default."""
+        word &= 0xFFFF
         payload = bytearray(self.REPORT)
         payload[0] = self.CMD_POWER
         payload[1] = self.SET_FLAG
-        payload[2] = zone
-        payload[3] = 1 if on else 0
-        return self._send(payload)
+        payload[2] = word & 0xFF
+        payload[3] = (word >> 8) & 0xFF
+        if self._send(payload):
+            self._power_word = word
+            return True
+        return False
+
+    def all_off(self):
+        """Everything dark: no power bits, and every zone at brightness 0."""
+        ok = self.set_power_word(0x0000)
+        for zone in range(4):
+            current = self.read_zone(zone, 0) or {}
+            self.set_zone(zone, current.get("effect", 0), 0, current.get("speed", 2),
+                          current.get("orientation", 0),
+                          current.get("r", 0), current.get("g", 0), current.get("b", 0),
+                          need_power=False)
+        return ok
 
     def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b, need_power=True):
-        if need_power and not self.power(zone, True):
+        # A zone at brightness 0 is dark; the power bits alone do not dim it,
+        # so both are set: the bits say "on" and the brightness says "how much".
+        if brightness == 0:
+            if not self.power(zone, False):
+                return False
+        elif need_power and not self.power(zone, True):
             return False
         payload = bytearray(self.REPORT)
         payload[0] = self.CMD_RGB
@@ -746,7 +809,20 @@ class Bridge:
                     if ok:
                         write_atomic(self.kbdled_path, "1\n" if value else "0\n")
                 elif kind == "light":
-                    ok = all(self.light.power(zone, value) for zone in range(4))
+                    if value:
+                        # The vendor's default: logo and both side strips on,
+                        # the keyboard's own lighting off.
+                        ok = self.light.set_power_word(self.light.POWER_DEFAULT)
+                        for zone in (1, 2, 3):
+                            current = self.light.read_zone(zone, 0) or {}
+                            self.light.set_zone(zone, current.get("effect", 0),
+                                                current.get("brightness", 191),
+                                                current.get("speed", 2),
+                                                current.get("orientation", 0),
+                                                current.get("r", 255), current.get("g", 0),
+                                                current.get("b", 0), need_power=False)
+                    else:
+                        ok = self.light.all_off()
                     self.light_zones = []
                 elif kind == "lightreset":
                     ok = self.light.reset()
@@ -919,6 +995,14 @@ def self_test():
 
             def power(self, zone, on):
                 self.power_calls.append((zone, on))
+                return True
+
+            def set_power_word(self, word):
+                self.power_calls.append(("word", word))
+                return True
+
+            def all_off(self):
+                self.power_calls.append(("all_off",))
                 return True
 
             def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b,
