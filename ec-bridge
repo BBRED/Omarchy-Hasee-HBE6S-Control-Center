@@ -590,10 +590,14 @@ class Lighting:
     def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b, need_power=True):
         # A zone at brightness 0 is dark; the power bits alone do not dim it,
         # so both are set: the bits say "on" and the brightness says "how much".
+        # The power bits must be set before the colour takes effect, so a
+        # write with a non-zero brightness always turns the zone's bits on.
+        # (The earlier "only power it if we have never seen it" shortcut left
+        # them cleared after a light-off, and nothing lit up again.)
         if brightness == 0:
             if not self.power(zone, False):
                 return False
-        elif need_power and not self.power(zone, True):
+        elif not self.power(zone, True):
             return False
         payload = bytearray(self.REPORT)
         payload[0] = self.CMD_RGB
@@ -813,14 +817,19 @@ class Bridge:
                         # The vendor's default: logo and both side strips on,
                         # the keyboard's own lighting off.
                         ok = self.light.set_power_word(self.light.POWER_DEFAULT)
-                        for zone in (1, 2, 3):
+                        # Every zone, not just the logo/sides: the keyboard has
+                        # to be powered too. Restore each zone's own effect and
+                        # a usable brightness if it was zeroed by the off path.
+                        for zone in range(4):
                             current = self.light.read_zone(zone, 0) or {}
                             self.light.set_zone(zone, current.get("effect", 0),
-                                                current.get("brightness", 191),
+                                                current.get("brightness", 0) or
+                                                (128 if zone == 0 else 191),
                                                 current.get("speed", 2),
                                                 current.get("orientation", 0),
-                                                current.get("r", 255), current.get("g", 0),
-                                                current.get("b", 0), need_power=False)
+                                                current.get("r", 255),
+                                                current.get("g", 186 if zone == 0 else 0),
+                                                current.get("b", 0), need_power=True)
                     else:
                         ok = self.light.all_off()
                     self.light_zones = []
