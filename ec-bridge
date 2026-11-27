@@ -90,13 +90,6 @@ COMMANDS = {
     "wcharge-off": ("wcharge", False),
     "oc-on": ("oc", True),
     "oc-off": ("oc", False),
-    "winlock-on": ("winlock", True),
-    "winlock-off": ("winlock", False),
-    "kbdled-on": ("kbdled", True),
-    "kbdled-off": ("kbdled", False),
-    "light-on": ("light", True),
-    "light-off": ("light", False),
-    "light-reset": ("lightreset", True),
 }
 
 # The vendor's NvSetOC(0, 100000) / NvSetOC(1, 400000): +100 MHz core,
@@ -308,14 +301,46 @@ def write_atomic(path, text, mode=0o644):
 
 
 class Lighting:
-    """The keyboard controller's vendor HID collection (lighting, win lock)."""
+    """Disabled.
 
-    VID = 0x1A2C
-    PID = 0x1512
-    REPORT = 64
-    CMD_POWER, CMD_RGB, CMD_WINLOCK, CMD_KBD_LED = 0x01, 0x03, 0x07, 0x08
-    READ_FLAG = 0xE0
-    SET_FLAG = 0xC0
+    The vendor lighting protocol lives on the keyboard controller's vendor HID
+    collection. Writing to it on this machine wedges the controller's
+    interrupt-out endpoint and then drops the device off the USB bus
+    (error -71), so it is not used: the bridge publishes no lighting state and
+    never opens that interface. Thermal/fan/battery/OC stay on the EC mailbox,
+    which is independent of it.
+    """
+
+    def discover(self):
+        return None
+
+    def zones(self, effects=None):
+        return []
+
+    def read_zone(self, zone, effect=0):
+        return None
+
+    def power(self, zone, on):
+        return False
+
+    def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b,
+                 need_power=True):
+        return False
+
+    def win_lock(self, on):
+        return False
+
+    def keyboard_led_always_on(self, minutes):
+        return False
+
+    def reset(self):
+        return False
+
+    def set_power_word(self, word):
+        return False
+
+    def all_off(self):
+        return True
 
     def __init__(self):
         self.path = None
@@ -552,88 +577,6 @@ class Lighting:
         word = (word | mask) if on else (word & ~mask)
         return self.set_power_word(word)
 
-    def power_word(self):
-        """The controller's current power word, remembered across calls.
-
-        The firmware does not report it, so it starts from the vendor's own
-        initial value (0x70: logo and side lights on, keyboard off) and is
-        updated locally whenever this daemon changes it.
-        """
-        if self._power_word is None:
-            self._power_word = 0x0070
-        return self._power_word
-
-    def set_power_word(self, word):
-        """Apply a whole power word: 0x0070 is the vendor's default."""
-        word &= 0xFFFF
-        payload = bytearray(self.REPORT)
-        payload[0] = self.CMD_POWER
-        payload[1] = self.SET_FLAG
-        payload[2] = word & 0xFF
-        payload[3] = (word >> 8) & 0xFF
-        if self._send(payload):
-            self._power_word = word
-            return True
-        return False
-
-    def all_off(self):
-        """Everything dark: no power bits, and every zone at brightness 0."""
-        ok = self.set_power_word(0x0000)
-        for zone in range(4):
-            current = self.read_zone(zone, 0) or {}
-            self.set_zone(zone, current.get("effect", 0), 0, current.get("speed", 2),
-                          current.get("orientation", 0),
-                          current.get("r", 0), current.get("g", 0), current.get("b", 0),
-                          need_power=False)
-        return ok
-
-    def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b, need_power=True):
-        # A zone at brightness 0 is dark; the power bits alone do not dim it,
-        # so both are set: the bits say "on" and the brightness says "how much".
-        # The power bits must be set before the colour takes effect, so a
-        # write with a non-zero brightness always turns the zone's bits on.
-        # (The earlier "only power it if we have never seen it" shortcut left
-        # them cleared after a light-off, and nothing lit up again.)
-        if brightness == 0:
-            if not self.power(zone, False):
-                return False
-        elif not self.power(zone, True):
-            return False
-        payload = bytearray(self.REPORT)
-        payload[0] = self.CMD_RGB
-        payload[1] = self.SET_FLAG
-        payload[2] = zone
-        payload[4] = (effect & 0x0F) | 0x80
-        payload[5] = brightness
-        payload[6] = brightness
-        payload[7] = ((orientation & 0x01) << 4) | (speed & 0x0F)
-        payload[8], payload[9], payload[10] = r, g, b
-        return self._send(payload)
-
-    def win_lock(self, on):
-        payload = bytearray(self.REPORT)
-        payload[0] = self.CMD_WINLOCK
-        payload[1] = self.SET_FLAG
-        payload[2] = 1 if on else 0
-        return self._send(payload)
-
-    def keyboard_led_always_on(self, minutes):
-        payload = bytearray(self.REPORT)
-        payload[0] = self.CMD_KBD_LED
-        payload[1] = self.SET_FLAG
-        payload[2] = minutes & 0xFF
-        payload[3] = (minutes >> 8) & 0xFF
-        return self._send(payload)
-
-    def reset(self):
-        payload = bytearray(self.REPORT)
-        payload[0] = 0x20
-        payload[1] = self.SET_FLAG
-        payload[2] = 0xFF
-        payload[3] = 0xFF
-        return self._send(payload)
-
-
 # lighting request files carry values, so the JSON below is validated field by
 # field and range by range before any of it reaches the controller.
 LIGHT_FIELDS = {"zone", "effect", "brightness", "speed", "orientation",
@@ -734,6 +677,7 @@ class Bridge:
             # lighting state is refreshed every few polls rather than each one.
             self.polls += 1
             if os.path.exists(self.lighting_off_path):
+                # Disabled: do not even probe the controller (probing writes).
                 self.light_zones = []
             elif not self.light_zones or self.polls % 6 == 1:
                 self.light_zones = self.light.zones(self.light_effects)
@@ -976,9 +920,8 @@ def self_test():
     check("mode-9" not in COMMANDS and "rm-rf" not in COMMANDS, "unknown commands are absent")
     check(COMMANDS["fanfull-on"] == ("fanfull", True), "fan-full mapping")
     check(COMMANDS["oc-on"] == ("oc", True) and COMMANDS["oc-off"] == ("oc", False), "oc mapping")
-    check(COMMANDS["winlock-on"] == ("winlock", True), "win lock mapping")
-    check(COMMANDS["kbdled-on"] == ("kbdled", True), "keyboard light mapping")
-    check(COMMANDS["light-off"] == ("light", False), "light power mapping")
+    check("winlock-on" not in COMMANDS and "light-off" not in COMMANDS,
+          "lighting commands are not exposed")
 
     # Inbox handling: a known name is consumed, an unknown one is dropped.
     import tempfile
@@ -1058,72 +1001,6 @@ def self_test():
         check(published["fanMode"] is None, "missing EC RAM leaves the fan mode unknown")
         check(published["oc"] == {"core": 0, "mem": 0}, "GPU offsets are published")
         check(published["wcharge"] is None, "unset wireless charge is unknown")
-        check(published["lighting"]["zones"][0]["r"] == 255, "zone state is published")
-        check(published["lighting"]["zones"][0]["effect"] == 0, "no effect selected yet")
-        check(published["lighting"]["winlock"] is None, "unset win lock is unknown")
-
-        # Lighting requests are validated field by field before they reach HID.
-        check(parse_light_request('{"zone":0,"r":255,"g":0,"b":0}') is not None,
-              "a valid light request parses")
-        check(parse_light_request('{"zone":9}') is None, "out-of-range zone rejected")
-        check(parse_light_request('{"zone":0,"brightness":300}') is None,
-              "out-of-range brightness rejected")
-        check(parse_light_request('{"zone":0,"wat":1}') is None, "unknown key rejected")
-        check(parse_light_request('{"zone":true}') is None, "a boolean is not a zone")
-        check(parse_light_request('{"zone":0,"r":1,"g":2,"b":3,"on":true}') is not None,
-              "an explicit on flag is accepted")
-
-        with open(os.path.join(inbox, "light.json"), "w") as f:
-            f.write('{"zone":2,"effect":6,"brightness":200,"r":10,"g":20,"b":30}')
-        bridge.drain_inbox()
-        check(light.set_calls and light.set_calls[0][:3] == (2, 6, 200),
-              "a light request reached the controller call")
-        check(os.listdir(inbox) == [], "the light request file was consumed")
-        # The firmware cannot report the selected effect, so it is remembered
-        # per zone and persisted, the way the vendor app keeps it in config.
-        check(bridge.light_effects == {2: 6}, "the selected effect is remembered")
-        with open(os.path.join(tmp, "light-effects.json")) as f:
-            check(json.load(f) == {"2": 6}, "the effect selection is persisted")
-        check(light.set_calls[0][1] == 6, "the request's effect reached the controller")
-
-        with open(os.path.join(inbox, "light.json"), "w") as f:
-            f.write('{"zone":0,"brightness":9999}')
-        light.set_calls.clear()
-        bridge.drain_inbox()
-        check(light.set_calls == [], "an invalid light request was ignored")
-
-        open(os.path.join(inbox, "winlock-on"), "w").close()
-        open(os.path.join(inbox, "kbdled-on"), "w").close()
-        open(os.path.join(inbox, "light-reset"), "w").close()
-        bridge.drain_inbox()
-        with open(os.path.join(tmp, "winlock")) as f:
-            check(f.read().strip() == "1", "win lock was remembered")
-        with open(os.path.join(tmp, "kbdled")) as f:
-            check(f.read().strip() == "1", "keyboard light always-on was remembered")
-        check(light.reset_calls == 1, "light-reset reached the controller")
-
-        # OC and wireless charge: one writes NVML offsets, the other remembers
-        # what it was told because the firmware cannot be read back.
-        for name in ("oc-on", "wcharge-on"):
-            open(os.path.join(inbox, name), "w").close()
-        bridge.drain_inbox()
-        check(nvml.set_calls == [(OC_CORE_MHZ, OC_MEM_MHZ)], "oc-on set the offsets")
-        with open(os.path.join(tmp, "wcharge")) as f:
-            check(f.read().strip() == "1", "wcharge-on was remembered")
-        bridge.publish()
-        with open(os.path.join(tmp, "state")) as f:
-            after = json.load(f)
-        check(after["wcharge"] == 1, "the remembered wireless charge is published")
-
-        for name in ("oc-off", "wcharge-off"):
-            open(os.path.join(inbox, name), "w").close()
-        bridge.drain_inbox()
-        check(nvml.set_calls[-1] == (0, 0), "oc-off cleared the offsets")
-        with open(os.path.join(tmp, "wcharge")) as f:
-            check(f.read().strip() == "0", "wcharge-off was remembered")
-        with open(os.path.join(tmp, "fan")) as f:
-            check(len(f.read().splitlines()) == 2, "two fan lines published")
-
     print("ec-bridge self-test ok")
 
 

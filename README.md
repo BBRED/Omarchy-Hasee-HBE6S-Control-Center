@@ -139,62 +139,31 @@ Design notes:
 | Battery status | ✅ charge, state, discharge rate, health (full ÷ design), cycles |
 | Display modes 标准 / 护眼 / 夜间 | ✅ colour temperature through Omarchy's night light (6500 / 5000 / 3500 K) |
 | One-key screen off | ✅ `hyprctl dispatch dpms off` |
-| Keyboard / logo / left / right RGB, 8 effects, brightness, colours, on/off | ✅ panel lighting section, over the keyboard controller's HID collection |
-| Windows-key lock | ✅ switch |
-| Keyboard light always on | ✅ switch (vendor's 0 / 30 s values) |
+| Keyboard / logo / side RGB, effects, brightness, colours, on/off | ❌ **removed** — see below |
+| Windows-key lock, keyboard light always on | ❌ **removed** — same HID path |
 
-### Lighting and the keyboard controller (HID)
+### Why the lighting path was removed
 
-`mcucontrol.dll` never touches the port driver; it imports `HID.DLL` and
-`SETUPAPI.dll` and talks to the **keyboard's vendor HID collection** — on this
-machine VID `1A2C` PID `1512`, usage page `0xFF00`, one 64-byte report with ID 0.
-The bridge finds that node by trying the vendor read request on each candidate
-`hidraw`, so it does not depend on a fixed `/dev/hidrawN`.
+The vendor's lighting protocol lives on the keyboard controller's vendor HID
+collection (`mcucontrol.dll` imports `HID.DLL`, not the port driver). On this
+machine, writing to it does two things I could not make safe:
 
-Report layout, from the disassembly of the exports:
+- The interrupt-out endpoint stalls (`ETIMEDOUT`), and further writes fail.
+- The device then drops off the USB bus (`error -71`, "device not accepting
+  address"), and only a full power cycle brings it back.
 
-| `report[0..1]` | meaning | payload |
-|---|---|---|
-| `01 C0` | lighting power | `[2..3]` = a 16-bit power word (little endian); each zone owns two bits of it — keyboard `0x0003`, logo `0x000C`, left side `0x0030`, right side `0x00C0`. Opening sets the zone's bits, closing clears them, and the whole word is sent. The vendor's initial value is `0x0070` (logo and side strips on, keyboard lighting off). |
-| `03 C0` | set RGB | `[2]=zone`, `[4]=effect\|0x80`, `[5]=[6]=brightness`, `[7]=(orientation<<4)\|speed`, `[8..10]=r,g,b`, `[11..13]=background rgb` |
-| `03 E0` | read RGB | `[2]=zone`, `[4]=effect`; reply is `03 E0 zone … effect brightness … (orientation<<4)\|speed r g b` |
-| `07 C0` | Windows-key lock | `[2]=1/0` |
-| `08 C0` | keyboard light always on | `[2..3]=minutes` (0 = always on, 30 = the 30 s timeout) |
-| `0A C0` / `0B C0` | four-area effects / four-area parameters | not exposed in this panel |
-| `20 C0` | reset the lighting controller (`light-reset`) | |
+Both happened while bringing the feature up, so the HID lighting path is not
+shipped: no lighting state is published, the bridge never opens that
+interface, and there is no lighting section in the panel. Everything that
+lives on the EC mailbox (thermal modes, fan speed and full-speed, AOU, power
+source, temperatures) and the NVML/NVIDIA-side and Wayland-native features
+stay.
 
-Zones are `0` keyboard, `1` logo, `2` left side, `3` right side; effects are
-`0` steady, `1` clock, `2` wind, `3` wave, `4` breath, `5` jump, `6` rainbow,
-`7` flow — the numbering from the vendor's `GetLightEffectFormString`.
+If you want to experiment with the protocol yourself, the report layouts are
+in the decompiled sources (`ECManager.cs`, and the `mcucontrol.dll`
+disassembly), but treat them as read-only material on this hardware.
 
-Lighting requests carry values, so unlike the other commands they arrive as a
-small JSON file which the bridge validates field by field (allowed keys only,
-every value an integer in range, `on`/`all` booleans) before anything reaches
-the controller. A rejected request is logged and dropped.
-
-Lighting writes are paced (one report per 80 ms) and a stalled endpoint backs
-off for a minute instead of being hammered; if the controller ever misbehaves,
-`touch /run/zsh-system-monitor/lighting-off` disables all HID lighting work
-without touching anything else. A controller whose interrupt-out endpoint has
-stalled stays unreachable until the machine is power-cycled — that is a
-firmware limit, not something a driver can clear.
-
-Win lock and keyboard-light-always-on have no read command in the firmware, so
-the panel shows the last value that was set — the same limitation the vendor app
-has (it persists them in its own config file).
-
-### Two things worth knowing about the lighting protocol
-
-- **Brightness 0 is what makes a zone dark.** The power bits alone do not dim
-  anything: `light-off` clears the bits *and* writes brightness 0 for every
-  zone. Setting a zone's brightness while its bits are clear leaves it dark.
-- **The power word cannot be read back.** The firmware has no command for it,
-  so the bridge mirrors it locally and starts from the vendor's `0x0070`. The
-  same is true of the selected lighting effect: the RGB read replies only echo
-  the effect slot that was asked for, so the selection is remembered per zone
-  in `/run/zsh-system-monitor/light-effects.json`.
-
-### Deliberately not ported
+### Deliberately not ported### Deliberately not ported
 
 | Vendor feature | Why |
 |---|---|
