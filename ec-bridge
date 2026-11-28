@@ -91,6 +91,7 @@ COMMANDS = {
     "cool-quiet": ("cooling", "quiet"),
     "cool-balanced": ("cooling", "balanced"),
     "cool-performance": ("cooling", "performance"),
+    "cool-stock": ("cooling", "stock"),
     "auto-on": ("auto", True),
     "auto-off": ("auto", False),
 }
@@ -738,6 +739,14 @@ class Bridge:
             pass
 
     def apply_preset(self, name):
+        if name == "stock":
+            # Vendor defaults, as the firmware left them: full power envelope,
+            # driver-chosen energy preference. The EC mode is left alone.
+            self.preset = None
+            return (self.platform.set_pl1(105) and self.platform.set_pl2(157)
+                    and self.platform.set_max_perf_pct(100)
+                    and self.platform.set_epp("default"))
+
         preset = COOLING_PRESETS.get(name)
         if preset is None:
             return False

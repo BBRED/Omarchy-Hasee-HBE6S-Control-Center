@@ -89,6 +89,6 @@
   "cooling.balanced": "均衡",
   "cooling.performance": "性能",
   "cooling.auto": "按温度自动切模式",
-  "cooling.detail": "功耗墙 %1 W \\u00b7 CPU 上限 %2% \\u00b7 能效偏好 %3",
-  "cooling.autoHint": "低于 %1 \\u00b0C 用办公、%1\\u2013%2 \\u00b0C 用游戏、高于 %2 \\u00b0C 用狂暴（电池下只到游戏）。"
+  "cooling.detail": "功耗墙 %1 W · CPU 上限 %2% · 能效偏好 %3",
+  "cooling.autoHint": "低于 %1 °C 用办公、%1–%2 °C 用游戏、高于 %2 °C 用狂暴（电池下只到游戏）。"
 }
