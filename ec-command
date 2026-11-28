@@ -8,7 +8,6 @@
 #   ec-command fanfull-on | fanfull-off        fan full speed
 #   ec-command aou-on | aou-off                USB power on the right side while off
 #   ec-command oc-on | oc-off                  GPU clock offsets (NVML)
-#   ec-command cool-quiet | cool-balanced | cool-performance | cool-stock
 #   ec-command auto-on | auto-off              automatic mode by temperature
 
 set -euo pipefail
@@ -16,8 +15,7 @@ set -euo pipefail
 name=${1:-}
 case $name in
   mode-1 | mode-2 | mode-3 | fanfull-on | fanfull-off | aou-on | aou-off | \
-    oc-on | oc-off | cool-quiet | cool-balanced | cool-performance | \
-    cool-stock | auto-on | auto-off) ;;
+    oc-on | oc-off) ;;
   *)
     echo "ec-command: unknown command '${name}'" >&2
     exit 2

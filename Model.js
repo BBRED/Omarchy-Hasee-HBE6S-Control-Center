@@ -87,25 +87,6 @@ function readLighting(lighting) {
   }
 }
 
-// Cooling: the CPU power envelope plus the automatic mode policy.
-function readCooling(cooling) {
-  if (!cooling || typeof cooling !== "object") return null
-  var preset = ["quiet", "balanced", "performance"].indexOf(cooling.preset) >= 0
-    ? cooling.preset : ""
-  var epp = typeof cooling.epp === "string" && /^[a-z_]{4,24}$/.test(cooling.epp)
-    ? cooling.epp : ""
-  return {
-    pl1: num(cooling.pl1, 0, 1000),
-    pl2: num(cooling.pl2, 0, 2000),
-    maxPerfPct: num(cooling.maxPerfPct, 1, 100),
-    epp: epp,
-    preset: preset,
-    auto: cooling.auto === true,
-    low: num(cooling.low, 30, 90),
-    high: num(cooling.high, 40, 105)
-  }
-}
-
 function parseStats(raw) {
   var data
   try {
@@ -175,8 +156,7 @@ function parseStats(raw) {
       oc: oc && typeof oc === "object" && num(oc.core) !== null && num(oc.mem) !== null
         ? { core: num(oc.core, -2000, 2000), mem: num(oc.mem, -4000, 8000) }
         : null,
-      lighting: readLighting(ec.lighting),
-      cooling: readCooling(ec.cooling)
+      lighting: readLighting(ec.lighting)
     }
   }
 

@@ -54,7 +54,6 @@ Panel {
   readonly property var ec: stats && stats.ec ? stats.ec : null
   readonly property var battery: stats && stats.battery ? stats.battery : null
   readonly property var lighting: root.ec && root.ec.lighting ? root.ec.lighting : null
-  readonly property var cooling: root.ec && root.ec.cooling ? root.ec.cooling : null
   readonly property var lightZones: root.lighting ? root.lighting.zones : []
   property int lightZone: 0
 
@@ -119,14 +118,6 @@ Panel {
     ecCmdProc.command = ["bash", ecCommandPath, name]
     ecCmdProc.running = true
     root.refreshBurst()
-  }
-
-  function setCoolingPreset(name) {
-    root.sendEcCommand("cool-" + name)
-  }
-
-  function toggleAutoCooling() {
-    root.sendEcCommand(root.cooling && root.cooling.auto ? "auto-off" : "auto-on")
   }
 
   function setThermalMode(mode) {
@@ -977,85 +968,6 @@ Panel {
           StatRow {
             label: strings.t("cc.power")
             value: root.ec && root.ec.power === 3 ? strings.t("cc.adapter") : strings.t("cc.battery")
-          }
-        }
-
-        // ---------- Cooling (power envelope + automatic mode) ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-          visible: root.cooling !== null
-
-          PanelSeparator { foreground: root.foreground }
-
-          PanelSectionHeader {
-            text: strings.t("cooling.title")
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          Row {
-            id: presetRow
-            width: parent.width
-            spacing: Style.space(6)
-
-            readonly property real cellWidth: (width - spacing * 2) / 3
-
-            Repeater {
-              model: ["quiet", "balanced", "performance"]
-              Button {
-                required property var modelData
-                width: presetRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: modelData === "quiet" ? strings.t("cooling.quiet")
-                  : modelData === "balanced" ? strings.t("cooling.balanced")
-                  : strings.t("cooling.performance")
-                fontSize: Style.font.bodySmall
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.cooling && root.cooling.preset === modelData
-                onClicked: root.setCoolingPreset(modelData)
-              }
-            }
-          }
-
-          ToggleRow {
-            label: strings.t("cooling.auto")
-            value: !!root.cooling && root.cooling.auto
-            onToggled: root.toggleAutoCooling()
-          }
-
-          Text {
-            width: parent.width
-            visible: root.cooling !== null
-            text: {
-              var _lang = strings.language
-              if (!root.cooling) return ""
-              var pl = root.cooling.pl1 === null ? "\u2014" : numbered(root.cooling.pl1, 0)
-              var pct = root.cooling.maxPerfPct === null ? "\u2014" : numbered(root.cooling.maxPerfPct, 0)
-              return strings.t("cooling.detail").arg(pl).arg(pct).arg(root.cooling.epp || "\u2014")
-            }
-            color: Commons.Util.alpha(root.foreground, 0.55)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-
-          Text {
-            width: parent.width
-            visible: root.cooling !== null && root.cooling.auto
-            text: {
-              var _lang = strings.language
-              if (!root.cooling) return ""
-              return strings.t("cooling.autoHint")
-                .arg(numbered(root.cooling.low, 0))
-                .arg(numbered(root.cooling.high, 0))
-            }
-            color: Commons.Util.alpha(root.foreground, 0.55)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
           }
         }
 

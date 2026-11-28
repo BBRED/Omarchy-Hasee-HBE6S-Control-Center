@@ -346,8 +346,7 @@ ec_state() {
         (.cpuFan // "null"), (.gpuFan // "null"), (.fanMode // "null"),
         (if ((.oc.core | type) == "number") and ((.oc.mem | type) == "number")
            then {core: .oc.core, mem: .oc.mem} else null end | tostring),
-        ((.lighting // null) | tojson),
-        ((.cooling // null) | tojson)
+        ((.lighting // null) | tojson)
       ] | map(tostring) | @tsv' "$candidate" 2>/dev/null && return 0
   done
   return 1
@@ -652,7 +651,7 @@ main() {
   local gvendor gname gutil gtemp gfan gpower gused gtotal
   local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
   local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-    ec_fan_mode ec_oc ec_lighting ec_cooling
+    ec_fan_mode ec_oc ec_lighting
 
   usage=$(cpu_usage)
   temp=$(cpu_temp)
@@ -706,7 +705,7 @@ main() {
   ec_mode=null ec_power=null ec_fanfull=null ec_aou=null
   if state_line=$(ec_state) && [[ -n $state_line ]]; then
     IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-      ec_fan_mode ec_oc ec_lighting ec_cooling <<<"$state_line"
+      ec_fan_mode ec_oc ec_lighting <<<"$state_line"
     ec_reader_ok=true
     if [[ $ec_cpu_fan =~ ^[0-9]+$ ]]; then
       fan_json=$(printf '{"rpm":%s,"label":"ec","role":"cpu","mode":%s}' \
@@ -720,11 +719,10 @@ main() {
     fi
     [[ $ec_oc == null ]] || [[ $ec_oc =~ ^\{.*\}$ ]] || ec_oc=null
     [[ $ec_lighting =~ ^\{.*\}$ ]] || ec_lighting=null
-    [[ $ec_cooling =~ ^\{.*\}$ ]] || ec_cooling=null
-    ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"lighting":%s,"cooling":%s}' \
+    ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"lighting":%s}' \
       "$(json_num "$ec_mode")" "$(json_num "$ec_power")" \
       "$(json_num "$ec_fanfull")" "$(json_num "$ec_aou")" \
-      "$ec_oc" "$ec_lighting" "$ec_cooling")
+      "$ec_oc" "$ec_lighting")
   fi
 
   battery=$(battery_json)

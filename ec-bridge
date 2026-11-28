@@ -88,12 +88,6 @@ COMMANDS = {
     "aou-off": ("aou", False),
     "oc-on": ("oc", True),
     "oc-off": ("oc", False),
-    "cool-quiet": ("cooling", "quiet"),
-    "cool-balanced": ("cooling", "balanced"),
-    "cool-performance": ("cooling", "performance"),
-    "cool-stock": ("cooling", "stock"),
-    "auto-on": ("auto", True),
-    "auto-off": ("auto", False),
 }
 
 # The vendor's NvSetOC(0, 100000) / NvSetOC(1, 400000): +100 MHz core,
@@ -302,80 +296,6 @@ def write_atomic(path, text, mode=0o644):
         f.write(text)
     os.chmod(tmp, mode)
     os.replace(tmp, path)
-
-
-RAPL = "/sys/class/powercap/intel-rapl/intel-rapl:0"
-PSTATE = "/sys/devices/system/cpu/intel_pstate"
-EPP_PATH = "/sys/devices/system/cpu/cpu{}/cpufreq/energy_performance_preference"
-
-# Cooling presets: the fan curve is the EC's (mode), the heat is ours (PL1/PL2,
-# max frequency, energy preference). Measured on this machine: PL1 45 W under
-# full load = 3040 rpm / 76 C, PL1 105 W = 4025 rpm / 79 C.
-COOLING_PRESETS = {
-    "quiet": {"mode": 1, "pl1": 35, "pl2": 45, "maxPerfPct": 60, "epp": "power"},
-    "balanced": {"mode": 2, "pl1": 65, "pl2": 90, "maxPerfPct": 100, "epp": "balance_power"},
-    "performance": {"mode": 3, "pl1": 105, "pl2": 157, "maxPerfPct": 100, "epp": "performance"},
-}
-EPP_VALUES = ("default", "performance", "balance_performance", "balance_power", "power")
-
-
-class Platform:
-    """CPU power envelope: RAPL limits, HWP max frequency, energy preference.
-
-    All of these are plain sysfs writes done as root; every value is read back
-    so the panel shows what actually took effect. None of them touches the EC.
-    """
-
-    def _read_int(self, path):
-        try:
-            with open(path) as f:
-                return int(f.read().strip())
-        except Exception:
-            return None
-
-    def _write(self, path, value):
-        try:
-            with open(path, "w") as f:
-                f.write(str(value))
-            return True
-        except Exception as exc:
-            print(f"ec-bridge: cannot write {path}: {exc}", file=sys.stderr, flush=True)
-            return False
-
-    def read(self):
-        pl1 = self._read_int(f"{RAPL}/constraint_0_power_limit_uw")
-        pl2 = self._read_int(f"{RAPL}/constraint_1_power_limit_uw")
-        epp = None
-        try:
-            with open(EPP_PATH.format(0)) as f:
-                epp = f.read().strip()
-        except Exception:
-            epp = None
-        return {
-            "pl1": None if pl1 is None else round(pl1 / 1000000),
-            "pl2": None if pl2 is None else round(pl2 / 1000000),
-            "maxPerfPct": self._read_int(f"{PSTATE}/max_perf_pct"),
-            "noTurbo": self._read_int(f"{PSTATE}/no_turbo"),
-            "epp": epp,
-        }
-
-    def set_pl1(self, watts):
-        return self._write(f"{RAPL}/constraint_0_power_limit_uw", int(watts) * 1000000)
-
-    def set_pl2(self, watts):
-        return self._write(f"{RAPL}/constraint_1_power_limit_uw", int(watts) * 1000000)
-
-    def set_max_perf_pct(self, pct):
-        return self._write(f"{PSTATE}/max_perf_pct", int(pct))
-
-    def set_epp(self, value):
-        if value not in EPP_VALUES:
-            return False
-        import glob
-        ok = True
-        for path in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference"):
-            ok = self._write(path, value) and ok
-        return ok
 
 
 class Lighting:
@@ -687,7 +607,7 @@ def parse_light_request(raw):
 
 class Bridge:
     def __init__(self, ec, state_dir, inbox, interval, ec_ram="/sys/kernel/debug/ec/ec0/io",
-                 nvml=None, light=None, platform=None):
+                 nvml=None, light=None):
         self.ec = ec
         self.state_dir = state_dir
         self.inbox = inbox
@@ -695,11 +615,6 @@ class Bridge:
         self.ec_ram = ec_ram
         self.nvml = nvml if nvml is not None else Nvml()
         self.light = light if light is not None else Lighting()
-        self.platform = platform if platform is not None else Platform()
-        self.preset = None
-        # Automatic mode switching (the coarse "curve"): only the EC's mode is
-        # overridden, the power envelope stays whatever the preset set.
-        self.auto = {"on": False, "low": 65, "high": 80, "mode": None, "at": 0.0}
         self.last = {}
         self.winlock_path = os.path.join(state_dir, "winlock")
         self.kbdled_path = os.path.join(state_dir, "kbdled")
@@ -738,77 +653,6 @@ class Bridge:
         except Exception:
             pass
 
-    def apply_preset(self, name):
-        if name == "stock":
-            # Vendor defaults, as the firmware left them: full power envelope,
-            # driver-chosen energy preference. The EC mode is left alone.
-            self.preset = None
-            return (self.platform.set_pl1(105) and self.platform.set_pl2(157)
-                    and self.platform.set_max_perf_pct(100)
-                    and self.platform.set_epp("default"))
-
-        preset = COOLING_PRESETS.get(name)
-        if preset is None:
-            return False
-        self.preset = name
-        ok = True
-        ok = self.platform.set_pl1(preset["pl1"]) and ok
-        ok = self.platform.set_pl2(preset["pl2"]) and ok
-        ok = self.platform.set_max_perf_pct(preset["maxPerfPct"]) and ok
-        ok = self.platform.set_epp(preset["epp"]) and ok
-        # Turbo is refused by the firmware on battery, so fall back to gaming.
-        mode = preset["mode"]
-        if mode == MODE_TURBO and self.ec.read_power() != POWER_ADAPTER:
-            mode = MODE_GAMING
-        self.ec.set_mode(mode)
-        return ok
-
-    def auto_mode(self, temp, power):
-        """Mode for this temperature, with enough hysteresis to not flap.
-
-        A band boundary only applies once the temperature has moved 3 °C past
-        it, so the fans do not change mode on noise around the threshold.
-        """
-        if temp is None:
-            return None
-        low, high = self.auto["low"], self.auto["high"]
-        current = self.auto["mode"]
-        if current is None:
-            target = (MODE_OFFICE if temp < low
-                      else MODE_GAMING if temp < high else MODE_TURBO)
-        elif current == MODE_OFFICE:
-            target = MODE_OFFICE
-            if temp >= high + 3:
-                target = MODE_TURBO
-            elif temp >= low + 3:
-                target = MODE_GAMING
-        elif current == MODE_GAMING:
-            target = MODE_GAMING
-            if temp >= high + 3:
-                target = MODE_TURBO
-            elif temp < low - 3:
-                target = MODE_OFFICE
-        else:  # turbo
-            target = MODE_TURBO if temp >= high - 3 else MODE_GAMING
-        if target == MODE_TURBO and power != POWER_ADAPTER:
-            target = MODE_GAMING
-        return target
-
-    def pump_auto(self, state):
-        if not self.auto["on"]:
-            return
-        now = time.time()
-        if now - self.auto["at"] < 15:
-            return
-        target = self.auto_mode(state.get("cpuTemp"), state.get("power"))
-        if target is None or target == state.get("mode"):
-            self.auto["mode"] = target
-            return
-        if self.ec.set_mode(target):
-            self.auto["mode"] = target
-            self.auto["at"] = now
-            state["mode"] = target
-
     def remembered(self, path):
         try:
             with open(path) as f:
@@ -830,10 +674,6 @@ class Bridge:
                 self.light_zones = []
             elif not self.light_zones or self.polls % 6 == 1:
                 self.light_zones = self.light.zones(self.light_effects)
-            self.pump_auto(state)
-            state["cooling"] = dict(self.platform.read(), preset=self.preset,
-                                     auto=self.auto["on"], low=self.auto["low"],
-                                     high=self.auto["high"])
             state["lighting"] = {
                 "zones": self.light_zones,
                 "winlock": self.remembered(self.winlock_path),
@@ -899,12 +739,6 @@ class Bridge:
                 elif kind == "oc":
                     ok = self.nvml.set_offsets(
                         OC_CORE_MHZ if value else 0, OC_MEM_MHZ if value else 0)
-                elif kind == "cooling":
-                    ok = self.apply_preset(value)
-                elif kind == "auto":
-                    self.auto["on"] = bool(value)
-                    self.auto["at"] = 0.0
-                    ok = True
                 elif kind == "winlock":
                     ok = self.light.win_lock(value)
                     if ok:
@@ -1123,25 +957,6 @@ def self_test():
                 self.reset_calls += 1
                 return True
 
-        class StubPlatform:
-            def __init__(self):
-                self.calls = []
-
-            def read(self):
-                return {"pl1": 105, "pl2": 157, "maxPerfPct": 100, "noTurbo": 0, "epp": "power"}
-
-            def set_pl1(self, w):
-                self.calls.append(("pl1", w)); return True
-
-            def set_pl2(self, w):
-                self.calls.append(("pl2", w)); return True
-
-            def set_max_perf_pct(self, p):
-                self.calls.append(("pct", p)); return True
-
-            def set_epp(self, v):
-                self.calls.append(("epp", v)); return True
-
         class StubNvml:
             def __init__(self):
                 self.set_calls = []
@@ -1158,9 +973,7 @@ def self_test():
 
         nvml = StubNvml()
         light = StubLight()
-        platform = StubPlatform()
-        bridge = Bridge(ec, tmp, inbox, 1.0, ec_ram="/nonexistent", nvml=nvml,
-                        light=light, platform=platform)
+        bridge = Bridge(ec, tmp, inbox, 1.0, ec_ram="/nonexistent", nvml=nvml, light=light)
         port.writes.clear()
         bridge.drain_inbox()
         check(os.listdir(inbox) == [], "inbox drained")
@@ -1172,31 +985,6 @@ def self_test():
               "state published after the mode-1 command")
         check(published["fanMode"] is None, "missing EC RAM leaves the fan mode unknown")
         check(published["oc"] == {"core": 0, "mem": 0}, "GPU offsets are published")
-    # Cooling presets write the power envelope; the auto policy picks a mode
-    # from temperature with hysteresis.
-    check(COOLING_PRESETS["quiet"]["pl1"] == 35, "quiet preset caps PL1")
-    check(COOLING_PRESETS["performance"]["mode"] == MODE_TURBO, "performance preset uses turbo")
-    check("cool-quiet" in COMMANDS and "auto-on" in COMMANDS, "cooling commands exist")
-
-    platform = StubPlatform()
-    bridge2 = Bridge(ec, tmp, inbox, 1.0, ec_ram="/nonexistent", platform=platform)
-    check(bridge2.apply_preset("quiet"), "quiet preset applies")
-    check(("pl1", 35) in platform.calls and ("epp", "power") in platform.calls,
-          "preset wrote PL1 and EPP")
-    check(bridge2.preset == "quiet", "preset is remembered")
-
-    bridge2.auto.update(on=True, low=65, high=80, mode=None)
-    check(bridge2.auto_mode(50, POWER_ADAPTER) == MODE_OFFICE, "cold picks office")
-    check(bridge2.auto_mode(70, POWER_ADAPTER) == MODE_GAMING, "warm picks gaming")
-    check(bridge2.auto_mode(90, POWER_ADAPTER) == MODE_TURBO, "hot picks turbo")
-    check(bridge2.auto_mode(90, 0) == MODE_GAMING, "turbo is refused on battery")
-    bridge2.auto["mode"] = MODE_TURBO
-    check(bridge2.auto_mode(76, POWER_ADAPTER) == MODE_GAMING, "hysteresis drops out of turbo")
-    check(bridge2.auto_mode(78, POWER_ADAPTER) == MODE_TURBO, "just below the drop-out stays turbo")
-    bridge2.auto["mode"] = MODE_GAMING
-    check(bridge2.auto_mode(61, POWER_ADAPTER) == MODE_OFFICE, "hysteresis drops out of gaming")
-    check(bridge2.auto_mode(63, POWER_ADAPTER) == MODE_GAMING, "just above the drop-out stays gaming")
-
     print("ec-bridge self-test ok")
 
 
