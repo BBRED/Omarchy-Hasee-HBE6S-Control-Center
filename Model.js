@@ -101,7 +101,11 @@ function readProcs(procs, cores) {
       name: plain(p.name),
       cpu: num(p.cpu, 0, cap),
       memMb: num(p.memMb, 0, 1e7),
-      memPct: num(p.memPct, 0, 100)
+      memPct: num(p.memPct, 0, 100),
+      // The ports the process listens on, comma separated.
+      ports: plain(p.ports).slice(0, 60),
+      netUpKb: num(p.netUpKb, 0, 1e7),
+      netDownKb: num(p.netDownKb, 0, 1e7)
     })
   }
   out.sort(function (a, b) {
@@ -250,7 +254,11 @@ function parseStats(raw) {
       fan: num(gpu.fan, 0, 100),
       power: num(gpu.power, 0, 2000),
       vramUsed: num(gpu.vramUsed, 0, 1e9),
-      vramTotal: vramTotal
+      vramTotal: vramTotal,
+      freqCur: num(gpu.freqCur, 0, 10000),
+      freqMax: num(gpu.freqMax, 0, 10000),
+      powerDefLimit: num(gpu.powerDefLimit, 0, 1000),
+      powerMaxLimit: num(gpu.powerMaxLimit, 0, 1000)
     }
   }
 

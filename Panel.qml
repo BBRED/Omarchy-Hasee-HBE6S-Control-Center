@@ -75,6 +75,11 @@ Panel {
   // The load average of the last 60 polls: [1 min, 5 min, 15 min] per sample,
   // which is what the load chart draws.
   property var loadHistory: []
+  // I/O and network samples keyed by drive / interface name. These live on the
+  // root because the overview repeaters rebuild their delegates on every poll;
+  // a delegate cannot hold a series long enough to draw a line.
+  property var driveIoHistory: ({})
+  property var netRateHistory: ({})
   // The busiest read or write seen on any drive so far, which is the scale the
   // per-drive I/O bars use; it starts at 100 MB/s so light traffic is still
   // visible and grows to whatever the machine actually does.
@@ -82,6 +87,9 @@ Panel {
   // amber, so the two series are told apart without a legend.
   readonly property color readColour: Qt.rgba(0.30, 0.80, 0.45, 1)
   readonly property color writeColour: Qt.rgba(0.98, 0.62, 0.18, 1)
+  // Fan tachometers report no maximum, so the overview meters scale against
+  // this fixed ceiling: 7300 rpm, the board's full-speed spec.
+  readonly property real fanMaxRpm: 7300
   // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
   readonly property var perCore: root.cpu && Array.isArray(root.cpu.perCore) ? root.cpu.perCore : []
   readonly property int perCorePeak: {
@@ -171,10 +179,6 @@ Panel {
     sendEcCommand(root.ec.fanfull ? "fanfull-off" : "fanfull-on")
   }
 
-  function toggleAou() {
-    if (!root.ec) return
-    sendEcCommand(root.ec.aou ? "aou-off" : "aou-on")
-  }
   readonly property var memory: stats && stats.memory ? stats.memory : null
 
   Commons.Translations {
@@ -258,6 +262,68 @@ Panel {
   }
 
   // "2240 转/分", plus the cooling mode when the source knows it.
+  // Role-based fan label for the overview meters, matching the CPU page.
+  function fanMeterLabel(f, isSecond) {
+    var _lang = strings.language
+    if (!f) return ""
+    if (f.role === "cpu") return strings.t("panel.cpuFan")
+    if (f.role === "gpu") return strings.t("panel.gpuFan")
+    return isSecond ? strings.t("panel.fan2")
+      : (root.fan2 !== null ? strings.t("panel.fan1") : strings.t("panel.fanSpeed"))
+  }
+
+  // Fan status word: appended after the label so the label reads like
+  // "CPU 风扇 · 自动"; the meter value carries rpm over max and percent.
+  function fanMeterMode(f) {
+    if (!f || !f.mode) return ""
+    var _lang = strings.language
+    if (f.mode === "max") return strings.t("panel.fanMax")
+    if (f.mode === "auto") return strings.t("panel.fanAuto")
+    return ""
+  }
+
+  // Overview fan reading: current over maximum rpm, then the percentage.
+  function fanMeterValue(f) {
+    if (!f || typeof f.rpm !== "number") return ""
+    return strings.t("values.rpmPair")
+      .arg(numbered(f.rpm, 0))
+      .arg(numbered(root.fanMaxRpm, 0))
+      + " \u00b7 " + root.percent(f.rpm / root.fanMaxRpm * 100)
+  }
+
+  // Latest 1-minute load from the rolling history.
+  function load1() {
+    return root.loadHistory.length > 0 && typeof root.loadHistory[root.loadHistory.length - 1][0] === "number"
+      ? root.loadHistory[root.loadHistory.length - 1][0] : 0
+  }
+
+  // Battery reading: the state and charge beside the battery's own rate when
+  // the pack is doing any work, either charging or discharging.
+  function batteryPowerText(b) {
+    if (!b) return ""
+    var _lang = strings.language
+    var text = root.batteryStateText(b.state)
+    if (b.capacity !== null) text += " · " + root.percent(b.capacity)
+    if (typeof b.power === "number" && b.power > 0)
+      text += " · " + watts(b.power)
+    return text
+  }
+
+  // Whole-machine power: while the pack is discharging its rate is already
+  // the total the system draws from it; on the adapter, the CPU package plus
+  // the GPU board is the reading we can guarantee.
+  function systemPowerText() {
+    var _lang = strings.language
+    var b = root.battery
+    if (b && b.state === "discharging" && typeof b.power === "number" && b.power > 0)
+      return watts(b.power)
+    var sum = 0
+    var known = false
+    if (root.cpu && typeof root.cpu.power === "number") { sum += root.cpu.power; known = true }
+    if (root.gpu && typeof root.gpu.power === "number") { sum += root.gpu.power; known = true }
+    return known ? watts(sum) : ""
+  }
+
   function fanText(f) {
     if (!f || f.rpm === null || f.rpm === undefined) return ""
     var _lang = strings.language
@@ -295,6 +361,7 @@ Panel {
 
   function rateMb(value) {
     if (value === null || value === undefined) return "\u2014"
+    if (value >= 1024) return strings.t("values.rateGb").arg(numbered(value / 1024, value / 1024 < 10 ? 1 : 0))
     return strings.t("values.rateMb").arg(numbered(value, value < 10 ? 1 : 0))
   }
 
@@ -302,6 +369,31 @@ Panel {
     if (value === null || value === undefined) return "\u2014"
     if (value >= 1024) return root.rateMb(value / 1024)
     return strings.t("values.rateKb").arg(numbered(value, value < 10 ? 1 : 0))
+  }
+
+  // Disk rates arrive in MB/s: below one MB/s show KB, above a GB/s show GB.
+  function rateMbAuto(value) {
+    if (value === null || value === undefined) return "\u2014"
+    if (value < 1) return root.rateKb(value * 1024)
+    return root.rateMb(value)
+  }
+
+  // Down/up or read/write pair with coloured arrows: green for download or
+  // read, amber for upload or write, matching the chart series colours. Each
+  // part is [text, colourString, bold]; colours go through as strings because
+  // color objects do not survive the Repeater model round-trip reliably.
+  function ratePairParts(firstValue, secondValue, firstFn, secondFn) {
+    var parts = []
+    if (firstValue !== null && firstValue !== undefined) {
+      parts.push(["\u2193 ", root.readColour.toString()])
+      parts.push([firstFn(firstValue), "", true])
+    }
+    if (secondValue !== null && secondValue !== undefined) {
+      if (parts.length > 0) parts.push(["   ", ""])
+      parts.push(["\u2191 ", root.writeColour.toString()])
+      parts.push([secondFn(secondValue), "", true])
+    }
+    return parts
   }
 
   function batteryStateText(state) {
@@ -568,6 +660,32 @@ Panel {
         while (history.length > 60) history.shift()
         root.loadHistory = history
       }
+      // Append one sample per physical drive (read, write) and one per network
+      // interface (download, upload). Reassign the maps so bindings update.
+      var drives = parsed && parsed.disk && Array.isArray(parsed.disk.drives) ? parsed.disk.drives : []
+      var ioMap = {}
+      for (var oldDrive in root.driveIoHistory) ioMap[oldDrive] = root.driveIoHistory[oldDrive]
+      for (var d = 0; d < drives.length; d++) {
+        if (!drives[d] || !drives[d].name) continue
+        var driveSamples = (ioMap[drives[d].name] || []).slice()
+        driveSamples.push([drives[d].readMb || 0, drives[d].writeMb || 0])
+        while (driveSamples.length > 60) driveSamples.shift()
+        ioMap[drives[d].name] = driveSamples
+      }
+      root.driveIoHistory = ioMap
+
+      var ifaces = parsed && parsed.net && Array.isArray(parsed.net.interfaces) ? parsed.net.interfaces : []
+      var netMap = {}
+      for (var oldIface in root.netRateHistory) netMap[oldIface] = root.netRateHistory[oldIface]
+      for (var n = 0; n < ifaces.length; n++) {
+        if (!ifaces[n] || !ifaces[n].name) continue
+        var netSamples = (netMap[ifaces[n].name] || []).slice()
+        netSamples.push([ifaces[n].rxKb || 0, ifaces[n].txKb || 0])
+        while (netSamples.length > 60) netSamples.shift()
+        netMap[ifaces[n].name] = netSamples
+      }
+      root.netRateHistory = netMap
+
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
@@ -878,28 +996,76 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Meter {
-            visible: root.cpu !== null && root.cpu.usage !== null
-            label: strings.t("panel.cpu")
-            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
-            split: root.cpu && root.cpu.temp !== null ? root.degree(root.cpu.temp) : ""
-            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+          // The processor and the GPU share one row, each in its own card.
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+
+            CardBox {
+              width: (parent.width - parent.spacing) / 2
+              visible: root.cpu !== null && root.cpu.usage !== null
+
+              Meter {
+                label: strings.t("panel.cpu")
+                value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
+                split: root.cpu && root.cpu.temp !== null ? root.degree(root.cpu.temp) : ""
+                fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+              }
+            }
+
+            CardBox {
+              width: (parent.width - parent.spacing) / 2
+              visible: root.gpu !== null
+
+              Meter {
+                label: strings.t("panel.gpu")
+                value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
+                split: root.gpu && root.gpu.temp !== null ? root.degree(root.gpu.temp) : ""
+                fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+              }
+            }
           }
 
-          Meter {
-            visible: root.gpu !== null
-            label: strings.t("panel.gpu")
-            value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
-            split: root.gpu && root.gpu.temp !== null ? root.degree(root.gpu.temp) : ""
-            fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+          // The two fans share a row as square tiles: the processor fan on the
+          // left, the graphics fan on the right.
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.fan !== null || root.fan2 !== null
+
+            TileCard {
+              width: (parent.width - parent.spacing) / 2
+              visible: root.fan !== null
+              label: fanMeterLabel(root.fan, false)
+                + (root.fan ? " \u00b7 " + fanMeterMode(root.fan) : "")
+              value: root.fan && typeof root.fan.rpm === "number"
+                ? numbered(root.fan.rpm, 0) + " / " + numbered(root.fanMaxRpm, 0) : ""
+              fraction: root.fan && typeof root.fan.rpm === "number"
+                ? Math.max(0, Math.min(1, root.fan.rpm / root.fanMaxRpm)) : 0
+            }
+
+            TileCard {
+              width: (parent.width - parent.spacing) / 2
+              visible: root.fan2 !== null
+              label: fanMeterLabel(root.fan2, true)
+                + (root.fan2 ? " \u00b7 " + fanMeterMode(root.fan2) : "")
+              value: root.fan2 && typeof root.fan2.rpm === "number"
+                ? numbered(root.fan2.rpm, 0) + " / " + numbered(root.fanMaxRpm, 0) : ""
+              fraction: root.fan2 && typeof root.fan2.rpm === "number"
+                ? Math.max(0, Math.min(1, root.fan2.rpm / root.fanMaxRpm)) : 0
+            }
           }
 
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.memory !== null && root.memory.usage !== null
-            label: strings.t("panel.memory")
-            value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
-            split: memoryText()
-            fraction: fill(root.memory ? root.memory.usage : null, 100)
+
+            Meter {
+              label: strings.t("panel.memory")
+              value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
+              split: memoryText()
+              fraction: fill(root.memory ? root.memory.usage : null, 100)
+            }
           }
 
           // Every physical drive by name and size, with that drive's own
@@ -907,40 +1073,36 @@ Panel {
           Repeater {
             model: root.disk && root.disk.drives ? root.disk.drives : []
 
-            Column {
+            CardBox {
               id: driveBlock
               required property var modelData
-              width: parent.width
-              spacing: Style.space(4)
 
-              // Read and write samples for this drive, so the chart has a short
-              // history instead of one instantaneous figure.
-              property var ioHistory: []
+              // Series are kept on the root: delegates are rebuilt each poll.
+              readonly property var ioHistory: root.driveIoHistory[driveBlock.modelData.name] || []
 
               readonly property var mount: root.mountForDrive(modelData.name)
 
-              Connections {
-                target: root
-                function onStatsChanged() {
-                  var drives = root.disk && root.disk.drives ? root.disk.drives : []
-                  for (var i = 0; i < drives.length; i++) {
-                    if (!drives[i] || drives[i].name !== driveBlock.modelData.name) continue
-                    var next = driveBlock.ioHistory.slice()
-                    next.push([drives[i].readMb || 0, drives[i].writeMb || 0])
-                    while (next.length > 60) next.shift()
-                    driveBlock.ioHistory = next
-                  }
-                }
-              }
-
-              // The memory-style row, without a bar: used / total and percent.
-              StatRow {
-                label: modelData.name
-                  + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
+              // The usage meter, memory-style: used / total opposite the drive
+              // name, the bar beneath it.
+              Meter {
+                width: parent.width
+                label: driveBlock.modelData.name
+                  + (driveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(driveBlock.modelData.sizeGb, 0)) : "")
                 value: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
                   ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
                     + (driveBlock.mount.usage !== null ? " \u00b7 " + root.percent(driveBlock.mount.usage) : "")
                   : "\u2014"
+                fraction: driveBlock.mount && typeof driveBlock.mount.usage === "number"
+                  ? driveBlock.mount.usage / 100 : 0
+              }
+
+              // This drive's own read and write rates with coloured arrows:
+              // read green, write amber, matching the chart below.
+              StatRow {
+                width: parent.width
+                valueParts: ratePairParts(driveBlock.modelData.readMb, driveBlock.modelData.writeMb,
+                  function(v) { return root.rateMbAuto(v) },
+                  function(v) { return root.rateMbAuto(v) })
               }
 
               // Read (green) and write (amber) over the last samples.
@@ -960,34 +1122,19 @@ Panel {
           Repeater {
             model: root.net && root.net.interfaces ? root.net.interfaces : []
 
-            Column {
+            CardBox {
               id: netBlock
               required property var modelData
-              width: parent.width
-              spacing: Style.space(4)
 
-              // Download and upload samples for this interface.
-              property var netHistory: []
-
-              Connections {
-                target: root
-                function onStatsChanged() {
-                  var list = root.net && root.net.interfaces ? root.net.interfaces : []
-                  for (var i = 0; i < list.length; i++) {
-                    if (!list[i] || list[i].name !== netBlock.modelData.name) continue
-                    var next = netBlock.netHistory.slice()
-                    next.push([list[i].rxKb || 0, list[i].txKb || 0])
-                    while (next.length > 60) next.shift()
-                    netBlock.netHistory = next
-                  }
-                }
-              }
+              // Series are kept on the root: delegates are rebuilt each poll.
+              readonly property var netHistory: root.netRateHistory[netBlock.modelData.name] || []
 
               StatRow {
-                label: modelData.name
-                value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
-                  + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
-                  + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+                width: parent.width
+                label: netBlock.modelData.name
+                valueParts: ratePairParts(netBlock.modelData.rxKb, netBlock.modelData.txKb,
+                  function(v) { return root.rateKb(v) },
+                  function(v) { return root.rateKb(v) })
               }
 
               // Download (green) and upload (amber) over the last samples.
@@ -1011,13 +1158,16 @@ Panel {
               + root.rateKb(root.net ? root.net.txKb : null)
           }
 
-          StatRow {
-            visible: root.battery !== null
-            label: strings.t("battery.title")
-            value: root.battery
-              ? root.batteryStateText(root.battery.state)
-                + (root.battery.capacity !== null ? " · " + root.percent(root.battery.capacity) : "")
-              : ""
+          // The whole-machine draw closes the overview.
+          CardBox {
+            width: parent.width
+            visible: systemPowerText() !== ""
+
+            StatRow {
+              width: parent.width
+              label: strings.t("overview.power")
+              value: systemPowerText()
+            }
           }
         }
 
@@ -1035,175 +1185,247 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          // Charts on top. One bar per logical CPU, all on the same 0..100%
-          // scale, so the shape of the load is visible at a glance.
-          Item {
-            id: coreChart
+          // 使用率 card: one bar per logical CPU, all on the same 0..100%
+          // scale, plus the average across cores.
+          CardBox {
             width: parent.width
-            height: root.perCore.length > 0 ? Style.space(44) : 0
-            visible: root.perCore.length > 0
-            clip: true
+            visible: root.perCore.length > 0 || (root.cpu !== null && root.cpu.usage !== null)
 
-            readonly property real gap: Style.space(2)
-            readonly property real cellWidth: Math.max(1,
-              (width - gap * Math.max(0, root.perCore.length - 1)) / Math.max(1, root.perCore.length))
+            Item {
+              id: coreChart
+              width: parent.width
+              height: root.perCore.length > 0 ? Style.space(44) : 0
+              visible: root.perCore.length > 0
+              clip: true
 
-            Row {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.bottom: parent.bottom
-              height: coreChart.height
-              spacing: coreChart.gap
+              readonly property real gap: Style.space(2)
+              readonly property real cellWidth: Math.max(1,
+                (width - gap * Math.max(0, root.perCore.length - 1)) / Math.max(1, root.perCore.length))
 
-              Repeater {
-                model: root.perCore
+              Row {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: coreChart.height
+                spacing: coreChart.gap
 
-                Item {
-                  required property var modelData
-                  width: coreChart.cellWidth
-                  height: coreChart.height
+                Repeater {
+                  model: root.perCore
 
-                  Rectangle {
-                    width: parent.width
-                    height: Math.max(2, parent.height * Math.max(0, Math.min(100,
-                      typeof modelData.usage === "number" ? modelData.usage : 0)) / 100)
-                    anchors.bottom: parent.bottom
-                    radius: 1
-                    color: Model.level(modelData.usage, 60, 85) >= 2 ? root.urgent
-                      : Model.level(modelData.usage, 60, 85) >= 1
-                        ? Commons.Util.alpha(root.foreground, 0.85)
-                        : Commons.Util.alpha(root.foreground, 0.4)
+                  Item {
+                    required property var modelData
+                    width: coreChart.cellWidth
+                    height: coreChart.height
+
+                    Rectangle {
+                      width: parent.width
+                      height: Math.max(2, parent.height * Math.max(0, Math.min(100,
+                        typeof modelData.usage === "number" ? modelData.usage : 0)) / 100)
+                      anchors.bottom: parent.bottom
+                      radius: 1
+                      color: Model.level(modelData.usage, 60, 85) >= 2 ? root.urgent
+                        : Model.level(modelData.usage, 60, 85) >= 1
+                          ? Commons.Util.alpha(root.foreground, 0.85)
+                          : Commons.Util.alpha(root.foreground, 0.4)
+                    }
                   }
                 }
               }
             }
+
+            Meter {
+              visible: root.cpu !== null && root.cpu.usage !== null
+              label: strings.t("panel.usage")
+              value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
+              fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+            }
           }
 
-          // Load average over the last samples: one line for 1, 5 and 15
-          // minutes, scaled to the peak in the window so a quiet machine still
-          // shows its shape.
-          Canvas {
-            id: loadChart
+          // 负载 card: the three averages drawn against a fixed scale — the
+          // top of the chart is every thread busy (load = thread count), so
+          // the height alone tells busy from idle.
+          CardBox {
             width: parent.width
-            height: root.loadHistory.length > 1 ? Style.space(48) : 0
             visible: root.loadHistory.length > 1
 
-            onPaint: {
-              var ctx = getContext("2d")
-              ctx.clearRect(0, 0, width, height)
-              var samples = root.loadHistory
-              if (samples.length < 2) return
-              var peak = 1
-              for (var i = 0; i < samples.length; i++)
-                for (var k = 0; k < 3; k++)
-                  if (typeof samples[i][k] === "number" && samples[i][k] > peak) peak = samples[i][k]
-              var colours = [
-                Commons.Util.alpha(root.foreground, 0.95),
-                Commons.Util.alpha(root.foreground, 0.6),
-                Commons.Util.alpha(root.foreground, 0.35)
-              ]
-              ctx.strokeStyle = Commons.Util.alpha(root.foreground, 0.12)
-              ctx.lineWidth = 1
-              ctx.beginPath()
-              ctx.moveTo(0, height - 1)
-              ctx.lineTo(width, height - 1)
-              ctx.stroke()
-              ctx.lineWidth = Math.max(1, Style.space(1))
-              for (var s = 0; s < 3; s++) {
-                ctx.strokeStyle = colours[s]
+            Canvas {
+              id: loadChart
+              width: parent.width
+              height: root.loadHistory.length > 1 ? Style.space(72) : 0
+              visible: root.loadHistory.length > 1
+
+              onPaint: {
+                var ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                var samples = root.loadHistory
+                if (samples.length < 2) return
+                var cap = root.cpu && root.cpu.cores ? Math.max(1, root.cpu.cores) : 1
+                var top = 2
+                var bottom = height - 10
+                var usable = bottom - top
+                var halfY = bottom - usable * 0.5
+                // Zone backdrop: idle (bottom half) stays quiet, busy (top
+                // half) is tinted, so a flat line at the bottom visibly reads
+                // as "idle" rather than "chart broken".
+                ctx.fillStyle = Commons.Util.alpha(root.foreground, 0.04)
+                ctx.fillRect(0, top, width, halfY - top)
+                // Half-capacity reference: above this line half the threads
+                // are busy; the top edge is fully saturated.
+                ctx.strokeStyle = Commons.Util.alpha(root.foreground, 0.20)
+                ctx.lineWidth = 1
+                ctx.setLineDash([4, 3])
                 ctx.beginPath()
-                for (var j = 0; j < samples.length; j++) {
-                  var x = width * j / (samples.length - 1)
-                  var value = typeof samples[j][s] === "number" ? samples[j][s] : 0
-                  var y = (height - 2) - (height - 4) * Math.min(1, value / peak)
-                  if (j === 0) ctx.moveTo(x, y)
-                  else ctx.lineTo(x, y)
-                }
+                ctx.moveTo(0, halfY)
+                ctx.lineTo(width, halfY)
                 ctx.stroke()
+                ctx.setLineDash([])
+                // 0 baseline.
+                ctx.strokeStyle = Commons.Util.alpha(root.foreground, 0.12)
+                ctx.beginPath()
+                ctx.moveTo(0, bottom)
+                ctx.lineTo(width, bottom)
+                ctx.stroke()
+                ctx.lineWidth = Math.max(1, Style.space(1))
+                var shades = [0.95, 0.6, 0.35]
+                for (var s = 0; s < 3; s++) {
+                  ctx.strokeStyle = Commons.Util.alpha(root.foreground, shades[s])
+                  ctx.beginPath()
+                  for (var j = 0; j < samples.length; j++) {
+                    var x = width * j / (samples.length - 1)
+                    var value = typeof samples[j][s] === "number" ? samples[j][s] : 0
+                    var y = bottom - usable * Math.min(1, value / cap)
+                    if (j === 0) ctx.moveTo(x, y)
+                    else ctx.lineTo(x, y)
+                  }
+                  ctx.stroke()
+                }
+                // Current 1-minute value: a dot at the right edge plus its
+                // numeric label, so the state is legible even at 5% load.
+                var last = load1()
+                var lastY = bottom - usable * Math.min(1, last / cap)
+                ctx.fillStyle = heatColor(last, cap * 0.5, cap * 0.9)
+                ctx.beginPath()
+                ctx.arc(width - 3, lastY, Math.max(2, Style.space(2)), 0, Math.PI * 2)
+                ctx.fill()
+                ctx.fillStyle = Commons.Util.alpha(root.foreground, 0.65)
+                ctx.font = (Style.font.caption || 10) + "px " + root.fontFamily
+                ctx.textAlign = "right"
+                ctx.fillText(numbered(last, 2), width - 8,
+                  Math.max(top + 10, Math.min(bottom - 3, lastY - 4)))
+              }
+
+              Connections {
+                target: root
+                function onLoadHistoryChanged() { loadChart.requestPaint() }
               }
             }
 
-            Connections {
-              target: root
-              function onLoadHistoryChanged() { loadChart.requestPaint() }
+            // Capacity reading: current load against the thread count, the
+            // same current / max pattern the other meters use.
+            Meter {
+              visible: root.loadHistory.length > 0
+              label: strings.t("panel.load")
+              value: root.loadHistory.length > 0 && root.cpu && root.cpu.cores !== null
+                ? numbered(load1(), 2) + " / " + numbered(root.cpu.cores, 0)
+                : root.loadHistory.length > 0 ? numbered(load1(), 2) : ""
+              split: root.loadHistory.length > 0 && root.cpu && root.cpu.cores
+                ? root.percent(load1() / root.cpu.cores * 100) : ""
+              fraction: fill(load1(), root.cpu && root.cpu.cores ? root.cpu.cores : 1)
+              fillColor: heatColor(load1(),
+                root.cpu && root.cpu.cores ? root.cpu.cores * 0.5 : 1,
+                root.cpu && root.cpu.cores ? root.cpu.cores * 0.9 : 1)
+            }
+
+            // The numbers under the charts, in the same order as before.
+            Text {
+              visible: root.loadHistory.length > 0
+              textFormat: Text.PlainText
+              text: {
+                var _lang = strings.language
+                var last = root.loadHistory.length > 0 ? root.loadHistory[root.loadHistory.length - 1] : [0, 0, 0]
+                return strings.t("values.loadSeries")
+                  .arg(numbered(last[0], 2)).arg(numbered(last[1], 2)).arg(numbered(last[2], 2))
+              }
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
             }
           }
 
-          // The numbers under the charts, in the same order as before.
-          Text {
-            visible: root.loadHistory.length > 0
-            textFormat: Text.PlainText
-            text: {
-              var _lang = strings.language
-              var last = root.loadHistory.length > 0 ? root.loadHistory[root.loadHistory.length - 1] : [0, 0, 0]
-              return strings.t("values.loadSeries")
-                .arg(numbered(last[0], 2)).arg(numbered(last[1], 2)).arg(numbered(last[2], 2))
-            }
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
-
-          Meter {
-            visible: root.cpu !== null && root.cpu.usage !== null
-            label: strings.t("panel.usage")
-            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
-            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
-          }
-
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.cpu !== null && root.cpu.temp !== null
-            label: strings.t("panel.temperature")
-            value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
-            fraction: fill(root.cpu ? root.cpu.temp : null, 100)
-            fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
-          }
 
-          StatRow {
-            visible: root.cpu !== null && root.cpu.cores !== null
-            label: strings.t("panel.threads")
-            value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
-          }
-
-          StatRow {
-            visible: root.cpu !== null && root.cpu.power !== null
-            label: strings.t("panel.cpuPower")
-            value: root.cpu && root.cpu.power !== null ? watts(root.cpu.power) : ""
+            Meter {
+              label: strings.t("panel.temperature")
+              value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
+              fraction: fill(root.cpu ? root.cpu.temp : null, 100)
+              fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+            }
           }
 
           // Frequency gets the same bar as usage and temperature: the fill is
-          // the current clock against the highest it can reach.
-          Meter {
+          // the current clock against the highest it can reach, shown as
+          // current / max without a prefix.
+          CardBox {
+            width: parent.width
             visible: root.cpu !== null && root.cpu.freqCur !== null
-            label: strings.t("panel.frequency")
-            value: root.cpu && root.cpu.freqCur !== null ? numbered(root.cpu.freqCur, 0) + " MHz" : ""
-            split: root.cpu && root.cpu.freqMax !== null
-              ? strings.t("values.freqMax").arg(numbered(root.cpu.freqMax, 0))
-              : ""
-            fraction: fill(root.cpu ? root.cpu.freqCur : null, root.cpu && root.cpu.freqMax !== null ? root.cpu.freqMax : 1)
+
+            Meter {
+              label: strings.t("panel.frequency")
+              value: root.cpu && root.cpu.freqCur !== null
+                ? numbered(root.cpu.freqCur, 0)
+                  + (root.cpu.freqMax !== null
+                    ? " / " + numbered(root.cpu.freqMax, 0) : "") + " MHz"
+                : ""
+              fraction: fill(root.cpu ? root.cpu.freqCur : null, root.cpu && root.cpu.freqMax !== null ? root.cpu.freqMax : 1)
+            }
           }
 
-          StatRow {
-            visible: root.cpu !== null && (root.cpu.pl1 !== null || root.cpu.pl2 !== null)
-            label: strings.t("panel.powerLimits")
-            value: root.cpu
-              ? strings.t("values.powerLimits")
-                  .arg(root.cpu.pl1 !== null ? numbered(root.cpu.pl1, 0) : "\u2014")
-                  .arg(root.cpu.pl2 !== null ? numbered(root.cpu.pl2, 0) : "\u2014")
-              : ""
-          }
+          // The readings without a bar, in one card at the foot of the page:
+          // shown only while the machine reports at least one of them, so an
+          // empty card is never left behind.
+          CardBox {
+            width: parent.width
+            visible: root.cpu !== null
+              && (root.cpu.cores !== null || root.cpu.power !== null
+                || root.cpu.pl1 !== null || root.cpu.pl2 !== null
+                || root.cpu.noTurbo !== null || root.cpu.maxPerfPct !== null)
 
-          StatRow {
-            visible: root.cpu !== null && (root.cpu.noTurbo !== null || root.cpu.maxPerfPct !== null)
-            label: strings.t("panel.turbo")
-            value: {
-              var _lang = strings.language
-              if (!root.cpu) return ""
-              var state = root.cpu.noTurbo === true ? strings.t("panel.turboOff")
-                : root.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
-              var cap = root.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(root.cpu.maxPerfPct, 0)) : ""
-              if (state !== "" && cap !== "") return state + " \u00b7 " + cap
-              return state !== "" ? state : cap
+            StatRow {
+              visible: root.cpu !== null && root.cpu.cores !== null
+              label: strings.t("panel.threads")
+              value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
+            }
+
+            StatRow {
+              visible: root.cpu !== null && root.cpu.power !== null
+              label: strings.t("panel.cpuPower")
+              value: root.cpu && root.cpu.power !== null ? watts(root.cpu.power) : ""
+            }
+
+            StatRow {
+              visible: root.cpu !== null && (root.cpu.pl1 !== null || root.cpu.pl2 !== null)
+              label: strings.t("panel.powerLimits")
+              value: root.cpu
+                ? strings.t("values.powerLimits")
+                    .arg(root.cpu.pl1 !== null ? numbered(root.cpu.pl1, 0) : "\u2014")
+                    .arg(root.cpu.pl2 !== null ? numbered(root.cpu.pl2, 0) : "\u2014")
+                : ""
+            }
+
+            StatRow {
+              visible: root.cpu !== null && (root.cpu.noTurbo !== null || root.cpu.maxPerfPct !== null)
+              label: strings.t("panel.turbo")
+              value: {
+                var _lang = strings.language
+                if (!root.cpu) return ""
+                var state = root.cpu.noTurbo === true ? strings.t("panel.turboOff")
+                  : root.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
+                var cap = root.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(root.cpu.maxPerfPct, 0)) : ""
+                if (state !== "" && cap !== "") return state + " \u00b7 " + cap
+                return state !== "" ? state : cap
+              }
             }
           }
         }
@@ -1222,142 +1444,102 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: root.gpu === null || root.gpu.name === ""
-            text: strings.t("panel.noGpu")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
+          CardBox {
             width: parent.width
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            visible: root.gpu !== null && root.gpu.name !== ""
-            text: root.gpu ? root.gpu.name : ""
-            color: Commons.Util.alpha(root.foreground, 0.75)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            elide: Text.ElideRight
-            width: parent.width
-          }
-
-          Meter {
             visible: root.gpu !== null && root.gpu.usage !== null
-            label: strings.t("panel.usage")
-            value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
-            fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+
+            Meter {
+              label: strings.t("panel.usage")
+              value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
+              fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+            }
           }
 
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.gpu !== null && root.gpu.temp !== null
-            label: strings.t("panel.temperature")
-            value: root.gpu && root.gpu.temp !== null ? root.celsius(root.gpu.temp) : ""
-            fraction: fill(root.gpu ? root.gpu.temp : null, 100)
-            fillColor: heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+
+            Meter {
+              label: strings.t("panel.temperature")
+              value: root.gpu && root.gpu.temp !== null ? root.celsius(root.gpu.temp) : ""
+              fraction: fill(root.gpu ? root.gpu.temp : null, 100)
+              fillColor: heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+            }
           }
 
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.gpu !== null && root.gpu.vramTotal !== null
-            label: strings.t("panel.vram")
-            value: vramText()
-            fraction: root.gpu && root.gpu.vramUsed !== null && root.gpu.vramTotal
-              ? fill(root.gpu.vramUsed, root.gpu.vramTotal) : 0
-          }
 
-          StatRow {
-            visible: root.gpu !== null && root.gpu.power !== null
-            label: strings.t("panel.power")
-            value: root.gpu && root.gpu.power !== null ? watts(root.gpu.power) : ""
-          }
-        }
-
-        // ---------- Fan ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-          visible: root.tab === 0
-
-          PanelSeparator { foreground: root.foreground }
-
-          PanelSectionHeader {
-            text: strings.t("panel.fan")
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          StatRow {
-            visible: root.fan !== null
-            label: {
-              var _lang = strings.language
-              if (root.fan && root.fan.role === "cpu") return strings.t("panel.cpuFan")
-              if (root.fan && root.fan.role === "gpu") return strings.t("panel.gpuFan")
-              return root.fan2 !== null ? strings.t("panel.fan1") : strings.t("panel.fanSpeed")
+            Meter {
+              label: strings.t("panel.vram")
+              value: vramText()
+              fraction: root.gpu && root.gpu.vramUsed !== null && root.gpu.vramTotal
+                ? fill(root.gpu.vramUsed, root.gpu.vramTotal) : 0
             }
-            value: fanText(root.fan)
           }
 
-          StatRow {
-            visible: root.fan2 !== null
-            label: {
-              var _lang = strings.language
-              if (root.fan2 && root.fan2.role === "gpu") return strings.t("panel.gpuFan")
-              return strings.t("panel.fan2")
-            }
-            value: fanText(root.fan2)
-          }
-
-          Row {
+          // Frequency: current clock against the highest it can reach, shown
+          // as current / max. The fields come with the next Model.js update;
+          // until the worker lands them the card stays hidden.
+          CardBox {
             width: parent.width
-            spacing: Style.space(6)
+            visible: root.gpu !== null && root.gpu.freqCur !== null
 
-            Button {
+            Meter {
+              label: strings.t("panel.frequency")
+              value: root.gpu && root.gpu.freqCur !== null
+                ? numbered(root.gpu.freqCur, 0)
+                  + (root.gpu.freqMax !== null ? " / " + numbered(root.gpu.freqMax, 0) : "") + " MHz"
+                : ""
+              fraction: fill(root.gpu.freqCur, root.gpu.freqMax !== null ? root.gpu.freqMax : 1)
+            }
+          }
+
+          // The identification and the readings without a bar, in one card at
+          // the foot of the page: the no-GPU note or the model name, then the
+          // power draw and its two limits.
+          CardBox {
+            width: parent.width
+
+            Text {
+              textFormat: Text.PlainText
+              visible: root.gpu === null || root.gpu.name === ""
+              text: strings.t("panel.noGpu")
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
               width: parent.width
-              height: Style.spacing.controlHeight
-              visible: root.fan === null && root.ecFan
-              text: strings.t("fan.install")
-              fontSize: Style.font.bodySmall
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: root.manageFanReader(false)
             }
 
-            Button {
+            Text {
+              textFormat: Text.PlainText
+              visible: root.gpu !== null && root.gpu.name !== ""
+              text: root.gpu ? root.gpu.name : ""
+              color: Commons.Util.alpha(root.foreground, 0.75)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
               width: parent.width
-              height: Style.spacing.controlHeight
-              visible: root.ecReader
-              text: strings.t("fan.uninstall")
-              fontSize: Style.font.bodySmall
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: root.manageFanReader(true)
             }
-          }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: root.fan === null && root.ecFan
-            text: strings.t("panel.noFanEc")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-            width: parent.width
-          }
+            StatRow {
+              visible: root.gpu !== null && root.gpu.power !== null
+              label: strings.t("panel.power")
+              value: root.gpu && root.gpu.power !== null ? watts(root.gpu.power) : ""
+            }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: root.fan === null && !root.ecFan
-            text: strings.t("panel.noFan")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-            width: parent.width
+            StatRow {
+              visible: root.gpu !== null
+                && (root.gpu.powerDefLimit !== null || root.gpu.powerMaxLimit !== null)
+              label: strings.t("panel.powerLimits")
+              value: root.gpu
+                ? strings.t("values.powerLimits")
+                    .arg(root.gpu.powerDefLimit !== null ? numbered(root.gpu.powerDefLimit, 0) : "\u2014")
+                    .arg(root.gpu.powerMaxLimit !== null ? numbered(root.gpu.powerMaxLimit, 0) : "\u2014")
+                : ""
+            }
           }
         }
 
@@ -1420,21 +1602,10 @@ Panel {
           }
 
           ToggleRow {
-            label: strings.t("cc.aou")
-            value: !!root.ec && root.ec.aou
-            onToggled: root.toggleAou()
-          }
-
-          ToggleRow {
             visible: root.ec && root.ec.oc !== null
             label: strings.t("cc.oc")
             value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
             onToggled: root.sendEcCommand(root.ec.oc && root.ec.oc.core > 0 ? "oc-off" : "oc-on")
-          }
-
-          StatRow {
-            label: strings.t("cc.power")
-            value: root.ec && root.ec.power === 3 ? strings.t("cc.adapter") : strings.t("cc.battery")
           }
         }
 
@@ -1503,30 +1674,47 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.battery !== null
-            label: strings.t("battery.level")
-            value: root.battery ? root.percent(root.battery.capacity) : ""
-            split: root.battery ? batteryStateText(root.battery.state) : ""
-            fraction: root.battery ? root.battery.capacity / 100 : 0
+
+            Meter {
+              visible: root.battery !== null
+              label: strings.t("battery.level")
+              value: root.battery ? root.percent(root.battery.capacity) : ""
+              split: root.battery ? batteryStateText(root.battery.state) : ""
+              fraction: root.battery ? root.battery.capacity / 100 : 0
+            }
           }
 
-          StatRow {
-            visible: root.battery !== null && root.battery.power !== null
-            label: strings.t("battery.power")
-            value: root.battery && root.battery.power !== null ? watts(root.battery.power) : ""
-          }
+          CardBox {
+            width: parent.width
+            visible: root.battery !== null
 
-          StatRow {
-            visible: root.battery !== null && root.battery.health !== null
-            label: strings.t("battery.health")
-            value: root.battery && root.battery.health !== null ? numbered(root.battery.health, 1) + "%" : ""
-          }
+            StatRow {
+              visible: root.battery !== null && root.battery.power !== null
+              label: strings.t("battery.power")
+              value: root.battery && root.battery.power !== null ? watts(root.battery.power) : ""
+            }
 
-          StatRow {
-            visible: root.battery !== null && root.battery.cycles !== null
-            label: strings.t("battery.cycles")
-            value: root.battery && root.battery.cycles !== null ? numbered(root.battery.cycles, 0) : ""
+            StatRow {
+              visible: root.battery !== null && root.battery.health !== null
+              label: strings.t("battery.health")
+              value: root.battery && root.battery.health !== null ? numbered(root.battery.health, 1) + "%" : ""
+            }
+
+            StatRow {
+              visible: root.battery !== null && root.battery.cycles !== null
+              label: strings.t("battery.cycles")
+              value: root.battery && root.battery.cycles !== null ? numbered(root.battery.cycles, 0) : ""
+            }
+
+            // Where the machine gets its power: the adapter or the pack.
+            StatRow {
+              visible: root.ec !== null
+              label: strings.t("cc.power")
+              value: root.ec && root.ec.power === 3 ? strings.t("cc.adapter") : strings.t("cc.battery")
+            }
           }
         }
 
@@ -1544,47 +1732,50 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Meter {
-            visible: root.disk !== null && root.disk.usage !== null
-            label: strings.t("disk.space")
-            value: root.disk && root.disk.usage !== null ? root.percent(root.disk.usage) : ""
-            split: root.disk && root.disk.usedGb !== null && root.disk.totalGb !== null
-              ? strings.t("values.gbPair").arg(numbered(root.disk.usedGb, 1)).arg(numbered(root.disk.totalGb, 1))
-              : ""
-            fraction: fill(root.disk ? root.disk.usage : null, 100)
-          }
-
-          StatRow {
-            label: strings.t("disk.read") + " / " + strings.t("disk.write")
-            value: root.rateMb(root.disk ? root.disk.readMb : null) + " / "
-              + root.rateMb(root.disk ? root.disk.writeMb : null)
-          }
-
-          // One row per physical drive: its own read / write rate and size.
+          // One card per physical drive: usage bar, read / write rates and
+          // the chart, the same shape the overview uses.
           Repeater {
             model: root.disk && root.disk.drives ? root.disk.drives : []
 
-            StatRow {
+            CardBox {
+              id: diskDriveBlock
               required property var modelData
-              label: modelData.name
-                + (modelData.sizeGb !== null ? " · " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
-              value: root.rateMb(modelData.readMb) + " / " + root.rateMb(modelData.writeMb)
+
+              readonly property var ioHistory: root.driveIoHistory[diskDriveBlock.modelData.name] || []
+              readonly property var mount: root.mountForDrive(modelData.name)
+
+              Meter {
+                width: parent.width
+                label: diskDriveBlock.modelData.name
+                  + (diskDriveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(diskDriveBlock.modelData.sizeGb, 0)) : "")
+                value: diskDriveBlock.mount && diskDriveBlock.mount.usedGb !== null && diskDriveBlock.mount.totalGb !== null
+                  ? strings.t("values.gbPair").arg(numbered(diskDriveBlock.mount.usedGb, 1)).arg(numbered(diskDriveBlock.mount.totalGb, 1))
+                    + (diskDriveBlock.mount.usage !== null ? " \u00b7 " + root.percent(diskDriveBlock.mount.usage) : "")
+                  : "\u2014"
+                fraction: diskDriveBlock.mount && typeof diskDriveBlock.mount.usage === "number"
+                  ? diskDriveBlock.mount.usage / 100 : 0
+              }
+
+              StatRow {
+                width: parent.width
+                valueParts: ratePairParts(diskDriveBlock.modelData.readMb, diskDriveBlock.modelData.writeMb,
+                  function(v) { return root.rateMbAuto(v) },
+                  function(v) { return root.rateMbAuto(v) })
+              }
+
+              LineChart {
+                width: parent.width
+                visible: diskDriveBlock.ioHistory.length > 1
+                series: diskDriveBlock.ioHistory.length > 1
+                  ? [diskDriveBlock.ioHistory.map(function(sample) { return sample[0] }),
+                     diskDriveBlock.ioHistory.map(function(sample) { return sample[1] })]
+                  : []
+                colours: [root.readColour, root.writeColour]
+                floor: 1
+              }
             }
           }
 
-          // One row per real filesystem, so the second disk is visible too.
-          Repeater {
-            model: root.disk && root.disk.mounts ? root.disk.mounts : []
-
-            StatRow {
-              required property var modelData
-              label: modelData.mount
-              value: (modelData.usage !== null ? root.percent(modelData.usage) : "\u2014")
-                + (modelData.usedGb !== null && modelData.totalGb !== null
-                  ? " · " + strings.t("values.gbPair").arg(numbered(modelData.usedGb, 1)).arg(numbered(modelData.totalGb, 1))
-                  : "")
-            }
-          }
         }
 
         // ---------- Network ----------
@@ -1601,47 +1792,32 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          // Every source that is up, each with its own rates.
+          // Every source that is up, each with its own rates and chart.
           Repeater {
             model: root.net && root.net.interfaces ? root.net.interfaces : []
 
-            Column {
-              id: netBlock
+            CardBox {
+              id: netPageBlock
               required property var modelData
-              width: parent.width
-              spacing: Style.space(4)
 
-              // Download and upload samples for this interface.
-              property var netHistory: []
-
-              Connections {
-                target: root
-                function onStatsChanged() {
-                  var list = root.net && root.net.interfaces ? root.net.interfaces : []
-                  for (var i = 0; i < list.length; i++) {
-                    if (!list[i] || list[i].name !== netBlock.modelData.name) continue
-                    var next = netBlock.netHistory.slice()
-                    next.push([list[i].rxKb || 0, list[i].txKb || 0])
-                    while (next.length > 60) next.shift()
-                    netBlock.netHistory = next
-                  }
-                }
-              }
+              // Series are kept on the root: delegates are rebuilt each poll.
+              readonly property var netHistory: root.netRateHistory[netPageBlock.modelData.name] || []
 
               StatRow {
-                label: modelData.name
-                value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
-                  + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
-                  + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+                width: parent.width
+                label: netPageBlock.modelData.name
+                valueParts: ratePairParts(netPageBlock.modelData.rxKb, netPageBlock.modelData.txKb,
+                  function(v) { return root.rateKb(v) },
+                  function(v) { return root.rateKb(v) })
               }
 
               // Download (green) and upload (amber) over the last samples.
               LineChart {
                 width: parent.width
-                visible: netBlock.netHistory.length > 1
-                series: netBlock.netHistory.length > 1
-                  ? [netBlock.netHistory.map(function(sample) { return sample[0] }),
-                     netBlock.netHistory.map(function(sample) { return sample[1] })]
+                visible: netPageBlock.netHistory.length > 1
+                series: netPageBlock.netHistory.length > 1
+                  ? [netPageBlock.netHistory.map(function(sample) { return sample[0] }),
+                     netPageBlock.netHistory.map(function(sample) { return sample[1] })]
                   : []
                 colours: [root.readColour, root.writeColour]
                 floor: 10
@@ -1649,16 +1825,24 @@ Panel {
             }
           }
 
-          StatRow {
+          // Without an interface the totals still belong on screen.
+          CardBox {
+            width: parent.width
             visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
-            label: strings.t("net.down")
-            value: root.rateKb(root.net ? root.net.rxKb : null)
-          }
 
-          StatRow {
-            visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
-            label: strings.t("net.up")
-            value: root.rateKb(root.net ? root.net.txKb : null)
+            StatRow {
+              width: parent.width
+              visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
+              label: strings.t("net.down")
+              value: root.rateKb(root.net ? root.net.rxKb : null)
+            }
+
+            StatRow {
+              width: parent.width
+              visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
+              label: strings.t("net.up")
+              value: root.rateKb(root.net ? root.net.txKb : null)
+            }
           }
         }
 
@@ -1844,6 +2028,13 @@ Panel {
           spacing: Style.space(6)
           visible: root.tab === 6
 
+          // The column widths of the table, shared by the header and the rows.
+          readonly property real nameWidth: Style.space(78)
+          readonly property real cpuWidth: Style.space(42)
+          readonly property real memWidth: Style.space(54)
+          readonly property real portWidth: Style.space(74)
+          readonly property real netWidth: Style.space(72)
+
           PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
@@ -1863,69 +2054,183 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
-          Repeater {
-            model: root.procs
+          // A table like a spreadsheet: a header row and one boxed cell per
+          // column, so every figure sits in its own frame.
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+            visible: root.procs.length > 0
 
+            // Header row.
             Row {
-              id: procRow
-              required property var modelData
-              width: procColumn.width
-              spacing: Style.space(6)
+              width: parent.width
+              spacing: Style.space(2)
 
-              Text {
-                width: Math.max(0, procRow.width - procCpu.width - procMem.width - procPid.width
-                  - procKill.width - procRow.spacing * 4)
-                textFormat: Text.PlainText
-                text: modelData.name
-                elide: Text.ElideRight
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
+              Repeater {
+                model: [
+                  { label: strings.t("proc.colName"), width: procColumn.nameWidth, align: Text.AlignLeft },
+                  { label: strings.t("proc.colCpu"), width: procColumn.cpuWidth, align: Text.AlignRight },
+                  { label: strings.t("proc.colMem"), width: procColumn.memWidth, align: Text.AlignRight },
+                  { label: strings.t("proc.colPorts"), width: procColumn.portWidth, align: Text.AlignLeft },
+                  { label: strings.t("proc.colNet"), width: procColumn.netWidth, align: Text.AlignRight }
+                ]
+
+                Rectangle {
+                  required property var modelData
+                  width: modelData.width
+                  height: Style.space(18)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.10)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.16)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: modelData.label
+                    horizontalAlignment: modelData.align
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: Commons.Util.alpha(root.foreground, 0.65)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+                }
               }
+            }
 
-              Text {
-                id: procCpu
-                width: Style.space(50)
-                textFormat: Text.PlainText
-                text: modelData.cpu !== null ? numbered(modelData.cpu, 1) + "%" : "\u2014"
-                horizontalAlignment: Text.AlignRight
-                color: Commons.Util.alpha(root.foreground, 0.75)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
+            // One row per process.
+            Repeater {
+              model: root.procs
 
-              Text {
-                id: procMem
-                width: Style.space(66)
-                textFormat: Text.PlainText
-                text: modelData.memMb !== null ? strings.t("values.mb").arg(numbered(modelData.memMb, 0)) : "\u2014"
-                horizontalAlignment: Text.AlignRight
-                color: Commons.Util.alpha(root.foreground, 0.75)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
+              Row {
+                id: procRow
+                required property var modelData
+                width: parent.width
+                spacing: Style.space(2)
 
-              Text {
-                id: procPid
-                width: Style.space(52)
-                textFormat: Text.PlainText
-                text: String(modelData.pid)
-                horizontalAlignment: Text.AlignRight
-                color: Commons.Util.alpha(root.foreground, 0.55)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
+                // The process name.
+                Rectangle {
+                  width: procColumn.nameWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
 
-              Button {
-                id: procKill
-                width: Style.space(56)
-                height: Style.spacing.controlHeight
-                text: strings.t("proc.kill")
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                onClicked: root.killProcess(modelData.pid)
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.modelData.name
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // CPU share of one core.
+                Rectangle {
+                  width: procColumn.cpuWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.modelData.cpu !== null ? numbered(procRow.modelData.cpu, 1) + "%" : "\u2014"
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: Commons.Util.alpha(root.foreground, 0.75)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // Resident memory.
+                Rectangle {
+                  width: procColumn.memWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.modelData.memMb !== null ? strings.t("values.mb").arg(numbered(procRow.modelData.memMb, 0)) : "\u2014"
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: Commons.Util.alpha(root.foreground, 0.75)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // The ports the process listens on.
+                Rectangle {
+                  width: procColumn.portWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.modelData.ports !== "" ? procRow.modelData.ports : "\u2014"
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: Commons.Util.alpha(root.foreground, 0.7)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // Upload and download for this process.
+                Rectangle {
+                  width: procColumn.netWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: {
+                      var up = procRow.modelData.netUpKb
+                      var down = procRow.modelData.netDownKb
+                      if (up === null || down === null || (up === 0 && down === 0)) return "\u2014"
+                      return "\u2191 " + root.rateKb(up) + "  \u2193 " + root.rateKb(down)
+                    }
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: Commons.Util.alpha(root.foreground, 0.75)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
               }
             }
           }
@@ -2027,6 +2332,7 @@ Panel {
           }
 
           Text {
+            width: parent.width
             textFormat: Text.PlainText
             text: strings.t("settings.bar")
             color: Commons.Util.alpha(root.foreground, 0.6)
@@ -2044,6 +2350,43 @@ Panel {
             label: strings.t("settings.gpu")
             value: root.barGpu
             onToggled: root.saveSetting("barShowGpu", !root.barGpu)
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("settings.fanHelper")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              visible: root.fan === null && root.ecFan
+              text: strings.t("fan.install")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.manageFanReader(false)
+            }
+
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              visible: root.ecReader
+              text: strings.t("fan.uninstall")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.manageFanReader(true)
+            }
           }
 
           Text {
@@ -2071,30 +2414,41 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Meter {
+          CardBox {
+            width: parent.width
             visible: root.memory !== null && root.memory.usage !== null
-            label: strings.t("panel.usage")
-            value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
-            split: memoryText()
-            fraction: fill(root.memory ? root.memory.usage : null, 100)
+
+            Meter {
+              visible: root.memory !== null && root.memory.usage !== null
+              label: strings.t("panel.usage")
+              value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
+              split: memoryText()
+              fraction: fill(root.memory ? root.memory.usage : null, 100)
+            }
           }
 
-          StatRow {
-            visible: root.memory !== null && root.memory.availableGb !== null
-            label: strings.t("memory.available")
-            value: strings.t("values.gb").arg(numbered(root.memory.availableGb, 1))
-          }
-
-          StatRow {
-            visible: root.memory !== null && root.memory.cachedGb !== null
-            label: strings.t("memory.cached")
-            value: strings.t("values.gb").arg(numbered(root.memory.cachedGb, 1))
-          }
-
-          StatRow {
+          CardBox {
+            width: parent.width
             visible: root.memory !== null && root.memory.swapTotalGb !== null && root.memory.swapTotalGb > 0
-            label: strings.t("memory.swap")
-            value: strings.t("values.gbPair").arg(numbered(root.memory.swapUsedGb, 1)).arg(numbered(root.memory.swapTotalGb, 1))
+
+            Meter {
+              visible: root.memory !== null && root.memory.swapTotalGb !== null && root.memory.swapTotalGb > 0
+              label: strings.t("memory.swap")
+              value: strings.t("values.gbPair").arg(numbered(root.memory.swapUsedGb, 1)).arg(numbered(root.memory.swapTotalGb, 1))
+              fraction: fill(root.memory ? root.memory.swapUsedGb : null, root.memory && root.memory.swapTotalGb ? root.memory.swapTotalGb : 1)
+              fillColor: heatColor(root.memory ? root.memory.swapUsage : null, 60, 85)
+            }
+          }
+
+          CardBox {
+            width: parent.width
+            visible: root.memory !== null && root.memory.cachedGb !== null
+
+            StatRow {
+              visible: root.memory !== null && root.memory.cachedGb !== null
+              label: strings.t("memory.cached")
+              value: strings.t("values.gb").arg(numbered(root.memory.cachedGb, 1))
+            }
           }
         }
         }
@@ -2151,6 +2505,9 @@ Panel {
     id: statRow
     property string label: ""
     property string value: ""
+    // With valueParts set, each entry is [text, colour, bold] so the arrows can
+    // carry the series colours; a plain string value keeps the old behaviour.
+    property var valueParts: []
 
     width: parent ? parent.width : 0
     spacing: Style.space(8)
@@ -2159,7 +2516,9 @@ Panel {
       id: statLabel
       // A long label (a mount point, a drive name) is elided instead of pushing
       // the value off the card.
-      width: Math.min(implicitWidth, Math.max(0, statRow.width - statValue.implicitWidth - statRow.spacing * 2))
+      width: Math.min(implicitWidth, Math.max(0, statRow.width
+        - (statRow.valueParts.length > 0 ? statValue.width : statValuePlain.width)
+        - statRow.spacing * 2))
       textFormat: Text.PlainText
       text: statRow.label
       elide: Text.ElideRight
@@ -2169,12 +2528,44 @@ Panel {
     }
 
     Item {
-      width: Math.max(0, statRow.width - statLabel.width - statValue.width - statRow.spacing * 2)
+      // The spacer must measure whichever value widget is actually showing:
+      // positioners skip invisible children, so measuring the hidden parts Row
+      // here pushed plain values off the row's right edge and clipped them.
+      width: Math.max(0, statRow.width - statLabel.width
+        - (statRow.valueParts.length > 0 ? statValue.width : statValuePlain.width)
+        - statRow.spacing * 2)
       height: 1
     }
 
-    Text {
+    Row {
       id: statValue
+      spacing: Style.space(3)
+      // An invisible Row still lays out its children, so an empty parts list
+      // would leave the plain value pushed off the row's right edge. Skip the
+      // Row entirely when there are no parts.
+      visible: statRow.valueParts.length > 0
+      width: visible ? implicitWidth : 0
+
+      Repeater {
+        model: statRow.valueParts
+
+        Text {
+          required property var modelData
+          textFormat: Text.PlainText
+          text: modelData[0]
+          // modelData[1] is a colour string; an empty entry means default.
+          color: modelData.length > 1 && modelData[1] !== "" && modelData[1] !== undefined
+            ? modelData[1] : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: modelData.length > 2 && modelData[2] === true
+        }
+      }
+    }
+
+    Text {
+      id: statValuePlain
+      visible: statRow.valueParts.length === 0
       textFormat: Text.PlainText
       text: statRow.value
       color: root.foreground
@@ -2232,6 +2623,102 @@ Panel {
           else ctx.lineTo(x, y)
         }
         ctx.stroke()
+      }
+    }
+  }
+
+  // A rounded backdrop that groups one overview item into a visible block.
+  // Children are laid out in a padded Column, so cards with a meter, a rate
+  // row and a chart all size themselves from their own content.
+  component CardBox: Rectangle {
+    id: cardBox
+    default property alias contents: cardContent.data
+    readonly property real padding: Style.space(8)
+
+    color: Commons.Util.alpha(root.foreground, 0.06)
+    radius: Style.space(8)
+    border.width: 1
+    border.color: Commons.Util.alpha(root.foreground, 0.10)
+    width: parent ? parent.width : 0
+    height: cardContent.implicitHeight + padding * 2
+
+    Column {
+      id: cardContent
+      x: cardBox.padding
+      y: cardBox.padding
+      width: cardBox.width - cardBox.padding * 2
+      spacing: Style.space(4)
+    }
+  }
+
+  // A square tile: the label above the reading, the bar across the bottom.
+  // Two of these side by side read as one row of paired figures.
+  component TileCard: Rectangle {
+    id: tile
+    property string label: ""
+    property string value: ""
+    property real fraction: 0
+    property color fillColor: root.foreground
+
+    width: parent ? parent.width : 0
+    height: Math.min(width, Style.space(92))
+    radius: Style.space(8)
+    color: Commons.Util.alpha(root.foreground, 0.06)
+    border.width: 1
+    border.color: Commons.Util.alpha(root.foreground, 0.10)
+
+    Text {
+      id: tileLabel
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: Style.space(8)
+      textFormat: Text.PlainText
+      text: tile.label
+      elide: Text.ElideRight
+      color: Commons.Util.alpha(root.foreground, 0.6)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    Text {
+      id: tileValue
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: tileLabel.bottom
+      anchors.topMargin: Style.space(4)
+      anchors.leftMargin: Style.space(8)
+      anchors.rightMargin: Style.space(8)
+      textFormat: Text.PlainText
+      text: tile.value
+      elide: Text.ElideRight
+      color: tile.fillColor
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      font.bold: true
+    }
+
+    Rectangle {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      anchors.margins: Style.space(8)
+      height: Style.space(5)
+      radius: height / 2
+      color: Commons.Util.alpha(root.foreground, 0.12)
+
+      Rectangle {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        height: parent.height
+        radius: parent.radius
+        color: tile.fillColor
+        width: parent.width * Math.max(0, Math.min(1, tile.fraction))
+
+        Behavior on width {
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+        Behavior on color { ColorAnimation { duration: Style.duration(200) } }
       }
     }
   }

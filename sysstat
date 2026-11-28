@@ -337,19 +337,19 @@ cpu_load() { # the three load averages, space separated
 # nvidia-smi is the only probe here that costs real time.
 gpu_nvidia() {
   command -v nvidia-smi >/dev/null 2>&1 || return 1
-  local csv line gname gutil gtemp gfan gpower gused gtotal
+  local csv line gname gutil gtemp gfan gpower gused gtotal gfreqcur gfreqmax gpdeflim gpmaxlim
   if [[ -n ${SYSSTAT_NVIDIA_CSV+x} ]]; then
     # The self-test injects a record instead of querying this machine.
     csv=$SYSSTAT_NVIDIA_CSV
   else
     csv=$(timeout 2 nvidia-smi \
-      --query-gpu=name,utilization.gpu,temperature.gpu,fan.speed,power.draw,memory.used,memory.total \
+      --query-gpu=name,utilization.gpu,temperature.gpu,fan.speed,power.draw,memory.used,memory.total,clocks.current.graphics,clocks.max.graphics,power.default_limit,power.max_limit \
       --format=csv,noheader,nounits 2>/dev/null | head -n 1)
   fi
   [[ -n $csv ]] || return 1
-  # The model name may itself contain commas, so the last six fields are the
+  # The model name may itself contain commas, so the last ten fields are the
   # numbers and everything before them is the name.
-  line=$(printf '%s\n' "$csv" | awk -F',' -v num=6 -v sep="$sep" '
+  line=$(printf '%s\n' "$csv" | awk -F',' -v num=10 -v sep="$sep" '
     NF >= num + 1 {
       name = $1
       for (i = 2; i <= NF - num; i++) name = name "," $i
@@ -363,10 +363,11 @@ gpu_nvidia() {
       printf "\n"
     }')
   [[ -n $line ]] || return 1
-  IFS=$'\x1f' read -r gname gutil gtemp gfan gpower gused gtotal <<<"$line"
+  IFS=$'\x1f' read -r gname gutil gtemp gfan gpower gused gtotal gfreqcur gfreqmax gpdeflim gpmaxlim <<<"$line"
   [[ -n $(norm "$gtotal") ]] || return 1
   rec nvidia "$(plain "$gname")" "$(norm "$gutil")" "$(norm "$gtemp")" \
-    "$(norm "$gfan")" "$(norm "$gpower")" "$(norm "$gused")" "$(norm "$gtotal")"
+    "$(norm "$gfan")" "$(norm "$gpower")" "$(norm "$gused")" "$(norm "$gtotal")" \
+    "$(norm "$gfreqcur")" "$(norm "$gfreqmax")" "$(norm "$gpdeflim")" "$(norm "$gpmaxlim")"
 }
 
 # Name a DRM device node the way a person recognises it. Falls back to the
@@ -397,7 +398,7 @@ gpu_amd() {
       [[ -r $t ]] || continue
       best_t=$(milli_c "$(<"$t")") || continue
     done
-    rec amd "$name" "$(norm "$busy")" "$(norm "$best_t")" "" "" "" ""
+    rec amd "$name" "$(norm "$busy")" "$(norm "$best_t")" "" "" "" "" "" "" "" ""
     return 0
   done
   return 1
@@ -416,7 +417,7 @@ gpu_named() {
       0x1002) name=$(drm_name "$dev" AMD) ;;
       *) continue ;;
     esac
-    rec other "$name" "" "" "" "" "" ""
+    rec other "$name" "" "" "" "" "" "" "" "" "" ""
     return 0
   done
   return 1
@@ -1102,7 +1103,7 @@ net_json() {
 # whose starttime changed, which means the pid was reused) contributes 0 this
 # round rather than an invented figure.
 proc_stats() { # "pid<sep>cpu<sep>memMb<sep>memPct<sep>name", caches the new sample
-  local dir cache prev cur out pages hz total_kb cap now
+  local dir cache prev cur out pages hz total_kb cap now pid_list="" pid_file=""
   local -a statm_files=() status_files=() stat_files=()
   local d
   dir=$(rate_dir) || return 1
@@ -1130,22 +1131,24 @@ proc_stats() { # "pid<sep>cpu<sep>memMb<sep>memPct<sep>name", caches the new sam
     if [[ -e $d/cmdline ]]; then
       read -r -d '' _ < "$d/cmdline" 2>/dev/null || continue
     fi
-    stat_files+=("$d/stat")
-    # statm is the cheap resident-size read; status carries the same figure for
-    # a process this user cannot statm (hidepid, or a different uid).
-    if [[ -e $d/statm ]]; then statm_files+=("$d/statm")
-    elif [[ -e $d/status ]]; then status_files+=("$d/status")
-    fi
+    # The pids go to awk in a variable and awk opens the files itself: a
+    # process that exits between the scan and the read is then a missing file
+    # that is skipped, where a file name on the command line aborts the whole
+    # pass and every reading with it.
+    pid_list=$pid_list${pid_list:+$'\n'}${d##*/}
   done
-  (( ${#stat_files[@]} > 0 )) || return 1
+  [[ -n $pid_list ]] || return 1
   cur=$(mktemp "$dir/procs.XXXXXX" 2>/dev/null) || return 1
+  pid_file=$(mktemp "$dir/pids.XXXXXX" 2>/dev/null) || return 1
+  printf '%s\n' "$pid_list" > "$pid_file" 2>/dev/null || { rm -f "$pid_file"; return 1; }
   now=$(stamp_now)
   # The first line of the cache is the sample's timestamp; the awk pass appends
   # one line per live pid, which is what prunes the cache: a process that has
   # gone is simply not written again.
   printf '%s\n' "$now" > "$cur" 2>/dev/null || { rm -f "$cur"; return 1; }
   out=$(awk -v sep="$sep" -v now="$now" -v hz="$hz" -v page="$pages" \
-    -v total="$total_kb" -v cap="$cap" -v prevfile="$prev" -v newfile="$cur" '
+    -v total="$total_kb" -v cap="$cap" -v prevfile="$prev" -v newfile="$cur" \
+    -v procroot="$proc_root" -v pidlist="$pid_list" '
     function pid_of(path,   p, n) {
       n = split(path, p, "/")
       return p[n - 1]
@@ -1157,15 +1160,29 @@ proc_stats() { # "pid<sep>cpu<sep>memMb<sep>memPct<sep>name", caches the new sam
       pcp[$1] = $4 + 0
       next
     }
-    FILENAME ~ /\/statm$/ { rss[pid_of(FILENAME)] = $2 + 0; next }
-    FILENAME ~ /\/status$/ {
-      if ($1 == "VmRSS:") rss[pid_of(FILENAME)] = $2 + 0
-      next
-    }
-    FILENAME ~ /\/stat$/ {
-      p = pid_of(FILENAME)
+    {
+      p = $0
       if (p !~ /^[0-9]+$/) next
-      line = $0
+      # statm is the cheap resident-size read; status carries the same figure
+      # for a process this user cannot statm (hidepid, or a different uid).
+      rss[p] = 0
+      rline = ""
+      if ((getline rline < (procroot "/" p "/statm")) > 0) {
+        close(procroot "/" p "/statm")
+        split(rline, rf, " ")
+        rss[p] = rf[2] + 0
+      } else {
+        close(procroot "/" p "/statm")
+        while ((getline rline < (procroot "/" p "/status")) > 0)
+          if ($1 == "VmRSS:") { rss[p] = $2 + 0; break }
+        close(procroot "/" p "/status")
+      }
+      line = ""
+      if ((getline line < (procroot "/" p "/stat")) <= 0) {
+        close(procroot "/" p "/stat")
+        next
+      }
+      close(procroot "/" p "/stat")
       # The comm field is parenthesised and may itself hold spaces and
       # parentheses, so the fields after it start at the last ")".
       at = 0
@@ -1199,21 +1216,108 @@ proc_stats() { # "pid<sep>cpu<sep>memMb<sep>memPct<sep>name", caches the new sam
       printf "%d%s%.1f%s%s%s%s%s%s\n", p, sep, cpu, sep, mem, sep, pct, sep, comm
       printf "%d %s %d %.1f\n", p, starttime, jif, cpu >> newfile
     }
-  ' "$prev" "${statm_files[@]}" "${status_files[@]}" "${stat_files[@]}" 2>/dev/null)
+  ' "$prev" "$pid_file" 2>/dev/null)
   mv -f "$cur" "$cache" 2>/dev/null || rm -f "$cur"
+  rm -f "$pid_file" 2>/dev/null
+  printf '%s' "$out"
+}
+
+# The sockets a process owns: ss reports the ports it listens on and, for every
+# established connection, the bytes sent and received so far. One call fills
+# both the port column and the network-rate column.
+#
+# The byte counters are cumulative, so the rates need a second sample; one
+# small file per pid holds the previous totals.
+proc_sockets() {
+  local dir now line pid port bytes_sent bytes_recv cur_pid
+  local -A sent=() recv=() ports=()
+  dir=$(rate_dir) || return 1
+  command -v ss >/dev/null 2>&1 || return 1
+  now=$(stamp_now)
+  # One file per process that owns a socket, in their own directory so they
+  # do not mix with the other rate files.
+  mkdir -p "$dir/procnet" 2>/dev/null || return 1
+  for stale in "$dir/procnet"/*.rate; do
+    [[ -e $stale ]] || continue
+    stale_pid=${stale##*/}
+    stale_pid=${stale_pid%.rate}
+    [[ $stale_pid =~ ^[0-9]+$ ]] || { rm -f "$stale"; continue; }
+    [[ -d "$proc_root/$stale_pid" ]] || rm -f "$stale"
+  done
+  # The listening sockets name the ports.
+  while read -r line; do
+    [[ $line == *"pid="* ]] || continue
+    [[ $line == *" LISTEN "* ]] || continue
+    port=$(printf '%s' "$line" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /:/) { print $i; break } }')
+    port=${port##*:}
+    [[ $port =~ ^[0-9]+$ ]] || continue
+    pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -n 1 | cut -d= -f2)
+    [[ $pid =~ ^[0-9]+$ ]] || continue
+    ports[$pid]="${ports[$pid]:-}${ports[$pid]:+,}$port"
+  done < <(timeout 2 ss -tulnp 2>/dev/null)
+  # The established sockets carry the byte counters on an indented line of
+  # their own; the socket line above it holds the process.
+  cur_pid=""
+  while read -r line; do
+    if [[ $line == *"bytes_sent:"* ]]; then
+      [[ -n $cur_pid ]] || continue
+      bytes_sent=$(printf '%s' "$line" | grep -oE 'bytes_sent:[0-9]+' | cut -d: -f2)
+      bytes_recv=$(printf '%s' "$line" | grep -oE 'bytes_received:[0-9]+' | cut -d: -f2)
+      [[ $bytes_sent =~ ^[0-9]+$ ]] || bytes_sent=0
+      [[ $bytes_recv =~ ^[0-9]+$ ]] || bytes_recv=0
+      sent[$cur_pid]=$(( ${sent[$cur_pid]:-0} + bytes_sent ))
+      recv[$cur_pid]=$(( ${recv[$cur_pid]:-0} + bytes_recv ))
+      cur_pid=""
+      continue
+    fi
+    cur_pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -n 1 | cut -d= -f2)
+    [[ $cur_pid =~ ^[0-9]+$ ]] || cur_pid=""
+  done < <(timeout 2 ss -tinp 2>/dev/null)
+  # One record per pid: pid, ports, upload and download rate.
+  local out="" p rate_file prev_t prev_a prev_b up down
+  for p in $(printf '%s\n' "${!ports[@]}" "${!sent[@]}" "${!recv[@]}" | sort -u); do
+    [[ $p =~ ^[0-9]+$ ]] || continue
+    rate_file="$dir/procnet/$p.rate"
+    local a=${sent[$p]:-0} b=${recv[$p]:-0}
+    prev_t=""; prev_a=""; prev_b=""
+    if [[ -r $rate_file ]]; then
+      IFS=$sep read -r prev_t prev_a prev_b < "$rate_file" 2>/dev/null || true
+    fi
+    up=0 down=0
+    if [[ -n ${prev_t:-} && -n ${prev_a:-} && -n ${prev_b:-} ]] \
+      && [[ $prev_t =~ ^[0-9]+$ && $prev_a =~ ^[0-9]+$ && $prev_b =~ ^[0-9]+$ ]] \
+      && (( a >= prev_a && b >= prev_b )); then
+      local dt=$(( now - prev_t ))
+      if (( dt > 100000000 && dt < 60000000000 )); then
+        up=$(awk -v d=$((a - prev_a)) -v dt=$dt 'BEGIN { printf "%.1f", d / dt * 1e9 / 1024 }')
+        down=$(awk -v d=$((b - prev_b)) -v dt=$dt 'BEGIN { printf "%.1f", d / dt * 1e9 / 1024 }')
+      fi
+    fi
+    printf '%s%s%s%s%s\n' "$now" "$sep" "$a" "$sep" "$b" > "$rate_file" 2>/dev/null || true
+    out=$out${out:+$'\n'}$(printf '%s%s%s%s%s%s' "$p" "$sep" "${ports[$p]:-}" "$sep" "$up" "$sep" "$down" "$sep")
+  done
   printf '%s' "$out"
 }
 
 procs_json() { # cores, as the CPU cap needs them
   local out rows="" count=0 pid cpu mem pct name
+  local sockets="" net_pid net_ports net_up net_down
   proc_cores=$1
+  sockets=$(proc_sockets) || sockets=""
   out=$(proc_stats) || { printf '[]'; return 0; }
   while IFS=$sep read -r pid cpu mem pct name; do
     [[ $pid =~ ^[0-9]+$ ]] || continue
     (( count < 12 )) || break
-    rows=$rows${rows:+,}$(printf '{"pid":%s,"name":"%s","cpu":%s,"memMb":%s,"memPct":%s}' \
+    net_ports=""; net_up=""; net_down=""
+    if [[ -n $sockets ]]; then
+      IFS=$sep read -r net_pid net_ports net_up net_down _ <<<"$(printf '%s\n' "$sockets" | awk -F"$sep" -v p="$pid" '$1 == p { print; exit }')"
+      [[ $net_pid == "$pid" ]] || { net_ports=""; net_up=""; net_down=""; }
+    fi
+    rows=$rows${rows:+,}$(printf '{"pid":%s,"name":"%s","cpu":%s,"memMb":%s,"memPct":%s,"ports":%s,"netUpKb":%s,"netDownKb":%s}' \
       "$pid" "$(json_str "$(plain "$name")")" "$(json_num "$cpu")" \
-      "$(json_num "$mem")" "$(json_num "$pct")")
+      "$(json_num "$mem")" "$(json_num "$pct")" \
+      "$(printf '"%s"' "$(plain "${net_ports:-}")")" \
+      "$(json_num "${net_up:-}")" "$(json_num "${net_down:-}")")
     count=$(( count + 1 ))
   done <<<"$(printf '%s\n' "$out" | LC_ALL=C sort -t "$sep" -s -k2,2nr -k3,3nr | head -n 12)"
   printf '[%s]' "$rows"
@@ -1242,12 +1346,14 @@ self_test() {
 
   # A name shaped like markup, a comma inside the name, and the N/A fan a laptop
   # reports must all come through intact.
-  out=$(SYSSTAT_NVIDIA_CSV='<img src="https://example.invalid/t.png"> NVIDIA &amp; Co, 12, 55, N/A, 20.5, 512, 8192' \
+  out=$(SYSSTAT_NVIDIA_CSV='<img src="https://example.invalid/t.png"> NVIDIA &amp; Co, 12, 55, N/A, 20.5, 512, 8192, 210, 3105, 90, 140' \
     XDG_RUNTIME_DIR="$tmp" bash "$0") || fail "injected run exited non-zero"
   assert "$out" '.gpu.usage == 12 and .gpu.temp == 55' "injected numbers were not parsed"
   assert "$out" '.gpu.fan == null' "N/A fan speed became a number"
   assert "$out" '.gpu.power == 20.5 and .gpu.vramUsed == 512 and .gpu.vramTotal == 8192' \
     "injected power or VRAM were misaligned"
+  assert "$out" '.gpu.freqCur == 210 and .gpu.freqMax == 3105' "the GPU clocks were not parsed"
+  assert "$out" '.gpu.powerDefLimit == 90 and .gpu.powerMaxLimit == 140' "the GPU power limits were not parsed"
   assert "$out" '.gpu.name | test("[<>&\"\\\\\\\\]") | not' "markup survived in the GPU name"
   assert "$out" '.gpu.name | test("NVIDIA amp; Co")' "the GPU name lost its text"
   assert "$out" '.gpu.name | test("RTX|NVIDIA")' "the GPU name lost its words"
@@ -1257,7 +1363,7 @@ self_test() {
   assert "$out" '.memory.usage > 0 and .memory.totalGb > 0' "memory readings are invalid"
 
   # An empty field in the middle must not shift the fields after it.
-  out=$(SYSSTAT_NVIDIA_CSV='RTX, 3, 40, , 9, 100, 200' XDG_RUNTIME_DIR="$tmp" bash "$0")
+  out=$(SYSSTAT_NVIDIA_CSV='RTX, 3, 40, , 9, 100, 200, N/A, 3105, N/A, 140' XDG_RUNTIME_DIR="$tmp" bash "$0")
   assert "$out" '.gpu.name == "RTX" and .gpu.fan == null and .gpu.vramTotal == 200' \
     "an empty record field shifted its neighbours"
 
@@ -1756,15 +1862,19 @@ main() {
   gpu_json="null"
   record=$(gpu_record)
   if [[ -n $record ]]; then
-    IFS=$'\x1f' read -r gvendor gname gutil gtemp gfan gpower gused gtotal <<<"$record"
-    gpu_json=$(printf '{"vendor":"%s","name":"%s","usage":%s,"temp":%s,"fan":%s,"power":%s,"vramUsed":%s,"vramTotal":%s}' \
+    IFS=$'\x1f' read -r gvendor gname gutil gtemp gfan gpower gused gtotal gfreqcur gfreqmax gpdeflim gpmaxlim <<<"$record"
+    gpu_json=$(printf '{"vendor":"%s","name":"%s","usage":%s,"temp":%s,"fan":%s,"power":%s,"vramUsed":%s,"vramTotal":%s,"freqCur":%s,"freqMax":%s,"powerDefLimit":%s,"powerMaxLimit":%s}' \
       "$(plain "$gvendor")" "$(plain "$gname")" \
       "$(json_num "$(norm "$gutil")")" \
       "$(json_num "$(norm "$gtemp")")" \
       "$(json_num "$(norm "$gfan")")" \
       "$(json_num "$(norm "$gpower")")" \
       "$(json_num "$(norm "$gused")")" \
-      "$(json_num "$(norm "$gtotal")")")
+      "$(json_num "$(norm "$gtotal")")" \
+      "$(json_num "$(norm "$gfreqcur")")" \
+      "$(json_num "$(norm "$gfreqmax")")" \
+      "$(json_num "$(norm "$gpdeflim")")" \
+      "$(json_num "$(norm "$gpmaxlim")")")
   fi
 
   fan_json="null"

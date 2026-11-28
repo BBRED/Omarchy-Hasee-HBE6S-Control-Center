@@ -1,4 +1,4 @@
-# System Monitor
+# Hasee HBE6S Control Center
 
 An Omarchy shell bar widget for the machine itself: CPU and GPU usage and
 temperature in the bar, and the rest of the picture — fan speed, video memory,
@@ -195,7 +195,7 @@ Design notes:
 | Vendor feature | Here |
 |---|---|
 | Thermal modes: 办公 / 游戏 / 狂暴 | ✅ panel buttons, EC read-back, 狂暴 gated on the adapter |
-| Fan full speed | ✅ switch (measured 2990 → 7310 rpm) |
+| Fan full speed | ✅ switch (measured 2990 → 7300 rpm) |
 | Charge while off (AOU) | ✅ switch — powers the right-hand USB port while the machine is off; it does not affect charging while the machine is on |
 | GPU overclock (OC mode) | ✅ +100 MHz core / +400 MHz memory through NVML, the same values as `NvSetOC`, read back |
 | CPU / GPU fan speeds, CPU / GPU temperatures, power source | ✅ panel |
