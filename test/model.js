@@ -122,7 +122,7 @@ check(badRole.fan.role === "", "an unexpected role is dropped")
 
 // Battery, display and the two newer control-center fields.
 const extras = sandbox.parseStats(JSON.stringify({
-  ec: { mode: 2, power: 3, fanfull: 0, aou: 0, oc: { core: 100, mem: 400 }, wcharge: 1 },
+  ec: { mode: 2, power: 3, fanfull: 0, aou: 0, oc: { core: 100, mem: 400 } },
   battery: { capacity: 95, state: "Not charging", power: 0, health: 80.8, cycles: 31 },
   display: { temperature: 3500 }
 }))
@@ -130,14 +130,12 @@ check(extras.battery.capacity === 95 && extras.battery.health === 80.8, "battery
 check(extras.battery.state === "Not charging", "battery state survives")
 check(extras.display.temperature === 3500, "the display temperature survives")
 check(extras.ec.oc.core === 100 && extras.ec.oc.mem === 400, "GPU offsets survive")
-check(extras.ec.wcharge === 1, "the remembered wireless charge survives")
 const oddExtras = sandbox.parseStats(JSON.stringify({
-  ec: { mode: 2, oc: { core: -9999, mem: "x" }, wcharge: 7 },
+  ec: { mode: 2, oc: { core: -9999, mem: "x" } },
   battery: { capacity: 300, health: -1 },
   display: { temperature: 99999 }
 }))
 check(oddExtras.ec.oc === null, "impossible GPU offsets are dropped")
-check(oddExtras.ec.wcharge === null, "an impossible wireless value is dropped")
 check(oddExtras.battery === null, "an impossible battery reading is dropped")
 check(oddExtras.display.temperature === null, "an impossible temperature is dropped")
 

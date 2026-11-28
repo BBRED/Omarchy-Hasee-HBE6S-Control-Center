@@ -393,7 +393,6 @@ Panel {
     function fanFull(on: string): string { root.sendEcCommand(on === "true" ? "fanfull-on" : "fanfull-off"); return "ok" }
     function aou(on: string): string { root.sendEcCommand(on === "true" ? "aou-on" : "aou-off"); return "ok" }
     function oc(on: string): string { root.sendEcCommand(on === "true" ? "oc-on" : "oc-off"); return "ok" }
-    function wcharge(on: string): string { root.sendEcCommand(on === "true" ? "wcharge-on" : "wcharge-off"); return "ok" }
     function displayMode(mode: string): string { root.setDisplayMode(mode); return "ok" }
     function screenOff(): void { root.screenOff() }
     function installReader(): void { root.manageFanReader(false) }
@@ -964,23 +963,6 @@ Panel {
             label: strings.t("cc.oc")
             value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
             onToggled: root.sendEcCommand(root.ec.oc && root.ec.oc.core > 0 ? "oc-off" : "oc-on")
-          }
-
-          ToggleRow {
-            visible: root.ec !== null
-            label: strings.t("cc.wcharge")
-            value: !!root.ec && root.ec.wcharge === 1
-            onToggled: root.sendEcCommand(root.ec && root.ec.wcharge === 1 ? "wcharge-off" : "wcharge-on")
-          }
-
-          Text {
-            width: parent.width
-            visible: root.ec !== null
-            text: strings.t("cc.wchargeHint")
-            color: Commons.Util.alpha(root.foreground, 0.55)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
           }
 
           StatRow {

@@ -156,9 +156,6 @@ function parseStats(raw) {
       oc: oc && typeof oc === "object" && num(oc.core) !== null && num(oc.mem) !== null
         ? { core: num(oc.core, -2000, 2000), mem: num(oc.mem, -4000, 8000) }
         : null,
-      // The firmware cannot report wireless charging, so this is only the last
-      // value the user asked for.
-      wcharge: ec.wcharge === 1 ? 1 : (ec.wcharge === 0 ? 0 : null),
       lighting: readLighting(ec.lighting)
     }
   }

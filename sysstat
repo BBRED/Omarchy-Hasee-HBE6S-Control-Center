@@ -346,7 +346,6 @@ ec_state() {
         (.cpuFan // "null"), (.gpuFan // "null"), (.fanMode // "null"),
         (if ((.oc.core | type) == "number") and ((.oc.mem | type) == "number")
            then {core: .oc.core, mem: .oc.mem} else null end | tostring),
-        ((.wcharge // "null") | tostring),
         ((.lighting // null) | tojson)
       ] | map(tostring) | @tsv' "$candidate" 2>/dev/null && return 0
   done
@@ -596,7 +595,7 @@ self_test() {
   # control-center fields.
   cat > "$tmp/state" <<JSON
 {"mode":3,"power":3,"fanfull":1,"aou":0,"cpuFan":2301,"gpuFan":2321,
- "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},"wcharge":1,"ts":1}
+ "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},"ts":1}
 JSON
   out=$(ZSH_EC_STATE="$tmp/state" ZSH_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 2301 and .fan.role == "cpu"' "the CPU fan did not come from the bridge state"
@@ -604,8 +603,8 @@ JSON
   assert "$out" '.fan.mode == "max"' "the cooling-mode latch did not come from the bridge state"
   assert "$out" '.ec.mode == 3 and .ec.power == 3 and .ec.fanfull == 1 and .ec.aou == 0' \
     "the control-center fields did not come from the bridge state"
-  assert "$out" '.ec.oc == {"core":100,"mem":400} and .ec.wcharge == 1' \
-    "GPU offsets and the remembered wireless charge did not reach the payload"
+  assert "$out" '.ec.oc == {"core":100,"mem":400}' \
+    "GPU offsets did not reach the payload"
 
   # A state file with junk must not invent a fan or a mode.
   printf '{"mode":9,"cpuFan":"x","gpuFan":null}\n' > "$tmp/state-junk"
@@ -652,7 +651,7 @@ main() {
   local gvendor gname gutil gtemp gfan gpower gused gtotal
   local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
   local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-    ec_fan_mode ec_oc ec_wcharge ec_lighting
+    ec_fan_mode ec_oc ec_lighting
 
   usage=$(cpu_usage)
   temp=$(cpu_temp)
@@ -706,7 +705,7 @@ main() {
   ec_mode=null ec_power=null ec_fanfull=null ec_aou=null
   if state_line=$(ec_state) && [[ -n $state_line ]]; then
     IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-      ec_fan_mode ec_oc ec_wcharge ec_lighting <<<"$state_line"
+      ec_fan_mode ec_oc ec_lighting <<<"$state_line"
     ec_reader_ok=true
     if [[ $ec_cpu_fan =~ ^[0-9]+$ ]]; then
       fan_json=$(printf '{"rpm":%s,"label":"ec","role":"cpu","mode":%s}' \
@@ -719,12 +718,11 @@ main() {
         "$([[ $ec_fan_mode == max || $ec_fan_mode == auto ]] && printf '"%s"' "$ec_fan_mode" || printf 'null')")
     fi
     [[ $ec_oc == null ]] || [[ $ec_oc =~ ^\{.*\}$ ]] || ec_oc=null
-    [[ $ec_wcharge =~ ^[0-9]+$ ]] || ec_wcharge=null
     [[ $ec_lighting =~ ^\{.*\}$ ]] || ec_lighting=null
-    ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"wcharge":%s,"lighting":%s}' \
+    ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"lighting":%s}' \
       "$(json_num "$ec_mode")" "$(json_num "$ec_power")" \
       "$(json_num "$ec_fanfull")" "$(json_num "$ec_aou")" \
-      "$ec_oc" "$ec_wcharge" "$ec_lighting")
+      "$ec_oc" "$ec_lighting")
   fi
 
   battery=$(battery_json)

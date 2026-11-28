@@ -95,7 +95,6 @@ bytes below come from its `ECManager.cs`:
 | `0xDE` | `16` | read fan-full state (1 on, 2 off) |
 | `0xDE` | `10` / `11` | charge-while-off (AOU) on / off |
 | `0xDE` | `12` | read AOU state (17 on, 16 off) |
-| `0xDE` | `64` / `65` | wireless charging on / off (write-only) |
 | `0xD5` | `24` / `25` | CPU fan tachometer, low / high byte |
 | `0xD5` | `22` / `23` | GPU fan tachometer, low / high byte |
 | `0xDD` | `32` / `35` | CPU / GPU temperature, °C |
@@ -132,8 +131,7 @@ Design notes:
 |---|---|
 | Thermal modes: 办公 / 游戏 / 狂暴 | ✅ panel buttons, EC read-back, 狂暴 gated on the adapter |
 | Fan full speed | ✅ switch (measured 2990 → 7310 rpm) |
-| Charge while off (AOU) | ✅ switch |
-| Wireless charging | ⚠️ switch that shows the last setting — the firmware has no read command |
+| Charge while off (AOU) | ✅ switch — powers the right-hand USB port while the machine is off; it does not affect charging while the machine is on |
 | GPU overclock (OC mode) | ✅ +100 MHz core / +400 MHz memory through NVML, the same values as `NvSetOC`, read back |
 | CPU / GPU fan speeds, CPU / GPU temperatures, power source | ✅ panel |
 | Battery status | ✅ charge, state, discharge rate, health (full ÷ design), cycles |

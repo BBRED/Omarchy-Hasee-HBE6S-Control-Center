@@ -86,8 +86,6 @@ COMMANDS = {
     "fanfull-off": ("fanfull", False),
     "aou-on": ("aou", True),
     "aou-off": ("aou", False),
-    "wcharge-on": ("wcharge", True),
-    "wcharge-off": ("wcharge", False),
     "oc-on": ("oc", True),
     "oc-off": ("oc", False),
 }
@@ -618,7 +616,6 @@ class Bridge:
         self.nvml = nvml if nvml is not None else Nvml()
         self.light = light if light is not None else Lighting()
         self.last = {}
-        self.wcharge_path = os.path.join(state_dir, "wcharge")
         self.winlock_path = os.path.join(state_dir, "winlock")
         self.kbdled_path = os.path.join(state_dir, "kbdled")
         self.light_zones = []
@@ -664,15 +661,11 @@ class Bridge:
         except Exception:
             return None
 
-    def remembered_wcharge(self):
-        return self.remembered(self.wcharge_path)
-
     def publish(self):
         try:
             state = self.ec.read_state()
             state["fanMode"] = fan_mode_from_ec_ram(self.ec_ram)
             state["oc"] = self.nvml.offsets()
-            state["wcharge"] = self.remembered_wcharge()
             # Four HID round trips cost a couple of hundred milliseconds, so the
             # lighting state is refreshed every few polls rather than each one.
             self.polls += 1
@@ -780,14 +773,6 @@ class Bridge:
                 elif kind == "lightreset":
                     ok = self.light.reset()
                     self.light_zones = []
-                else:
-                    ok = self.ec.set_wireless_charge(value)
-                    if ok:
-                        # No read command exists, so remember what was asked for.
-                        try:
-                            write_atomic(self.wcharge_path, "1\n" if value else "0\n")
-                        except Exception:
-                            pass
                 acted = True
                 if not ok:
                     print(f"ec-bridge: {name} did not take effect", file=sys.stderr, flush=True)
@@ -1000,7 +985,6 @@ def self_test():
               "state published after the mode-1 command")
         check(published["fanMode"] is None, "missing EC RAM leaves the fan mode unknown")
         check(published["oc"] == {"core": 0, "mem": 0}, "GPU offsets are published")
-        check(published["wcharge"] is None, "unset wireless charge is unknown")
     print("ec-bridge self-test ok")
 
 
