@@ -134,6 +134,7 @@ Design notes:
 | Charge while off (AOU) | ✅ switch — powers the right-hand USB port while the machine is off; it does not affect charging while the machine is on |
 | GPU overclock (OC mode) | ✅ +100 MHz core / +400 MHz memory through NVML, the same values as `NvSetOC`, read back |
 | CPU / GPU fan speeds, CPU / GPU temperatures, power source | ✅ panel |
+| CPU package power, core frequency, PL1/PL2, turbo state | ✅ panel — see "CPU detail" below |
 | Battery status | ✅ charge, state, discharge rate, health (full ÷ design), cycles |
 | Display modes 标准 / 护眼 / 夜间 | ✅ colour temperature through Omarchy's night light (6500 / 5000 / 3500 K) |
 | One-key screen off | ✅ `hyprctl dispatch dpms off` |
@@ -183,6 +184,21 @@ Practical notes: Office is the wrong mode for anything sustained (hotter than
 Gaming because the fans are held back); Turbo only makes sense on the adapter.
 A real custom fan curve is not possible: the firmware exposes no duty control,
 and the only documented knob is the mode (which *is* the curve selection).
+
+### CPU detail: power, frequency, limits, turbo
+
+The processor block also shows, refreshed with everything else:
+
+| Row | Source |
+|---|---|
+| 封装功耗 / Package power | RAPL `energy_uj` integrated over the poll interval. That file is root-only, so the **bridge** reads it and publishes the watts; the widget itself still needs no privilege. |
+| 频率 / Frequency | mean of `cpu*/cpufreq/scaling_cur_freq`, plus the highest `cpuinfo_max_freq` |
+| 功耗墙 / Power limits | RAPL `constraint_0` (PL1) and `constraint_1` (PL2), in watts |
+| 睿频 / Turbo | `intel_pstate/no_turbo` and `max_perf_pct` |
+
+The first poll after a start has no package-power reading (it needs two samples
+of the energy counter), and a wrapped counter is treated as unmeasured rather
+than as a huge number.
 
 ### Deliberately not ported
 

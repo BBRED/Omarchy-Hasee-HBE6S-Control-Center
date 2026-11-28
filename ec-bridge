@@ -298,6 +298,65 @@ def write_atomic(path, text, mode=0o644):
     os.replace(tmp, path)
 
 
+RAPL_DIR = "/sys/class/powercap/intel-rapl/intel-rapl:0"
+PSTATE_DIR = "/sys/devices/system/cpu/intel_pstate"
+
+
+class PowerInfo:
+    """Read-only view of the CPU power envelope.
+
+    `energy_uj` is root-only, which is the one thing here the widget cannot
+    read itself; the limits, HWP knobs and EPP are plain sysfs. Nothing in this
+    class writes: the bridge only reports.
+    """
+
+    def __init__(self, rapl=RAPL_DIR, pstate=PSTATE_DIR):
+        self.rapl = rapl
+        self.pstate = pstate
+        self._last = None
+
+    def _int(self, path):
+        try:
+            with open(path) as f:
+                value = int(f.read().strip())
+            return value
+        except Exception:
+            return None
+
+    def _text(self, path):
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except Exception:
+            return None
+
+    def read(self):
+        out = {
+            "pl1": self._int(f"{self.rapl}/constraint_0_power_limit_uw"),
+            "pl2": self._int(f"{self.rapl}/constraint_1_power_limit_uw"),
+            "maxPerfPct": self._int(f"{self.pstate}/max_perf_pct"),
+            "noTurbo": self._int(f"{self.pstate}/no_turbo"),
+            "epp": self._text("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
+        }
+        for key in ("pl1", "pl2"):
+            if out[key] is not None:
+                out[key] = round(out[key] / 1000000)
+
+        energy = self._int(f"{self.rapl}/energy_uj")
+        now = time.monotonic()
+        out["cpuPower"] = None
+        if energy is not None and self._last is not None:
+            d_energy = energy - self._last[0]
+            d_time = now - self._last[1]
+            # A wrapped or reset counter is not a reading.
+            if d_energy > 0 and d_time > 0.05:
+                # energy is uJ, time is s: divide by 1e6 for watts.
+                out["cpuPower"] = round(d_energy / d_time / 1000000, 1)
+        if energy is not None:
+            self._last = (energy, now)
+        return out
+
+
 class Lighting:
     """Disabled.
 
@@ -607,13 +666,14 @@ def parse_light_request(raw):
 
 class Bridge:
     def __init__(self, ec, state_dir, inbox, interval, ec_ram="/sys/kernel/debug/ec/ec0/io",
-                 nvml=None, light=None):
+                 nvml=None, light=None, power=None):
         self.ec = ec
         self.state_dir = state_dir
         self.inbox = inbox
         self.interval = interval
         self.ec_ram = ec_ram
         self.nvml = nvml if nvml is not None else Nvml()
+        self.power = power if power is not None else PowerInfo()
         self.light = light if light is not None else Lighting()
         self.last = {}
         self.winlock_path = os.path.join(state_dir, "winlock")
@@ -666,6 +726,7 @@ class Bridge:
             state = self.ec.read_state()
             state["fanMode"] = fan_mode_from_ec_ram(self.ec_ram)
             state["oc"] = self.nvml.offsets()
+            state["cpu"] = self.power.read()
             # Four HID round trips cost a couple of hundred milliseconds, so the
             # lighting state is refreshed every few polls rather than each one.
             self.polls += 1

@@ -83,5 +83,14 @@
   "battery.stateDischarging": "放电中",
   "battery.stateNotCharging": "未充电",
   "battery.stateEmpty": "电量耗尽",
-  "battery.stateUnknown": "未知"
+  "battery.stateUnknown": "未知",
+  "panel.cpuPower": "封装功耗",
+  "panel.frequency": "频率",
+  "panel.powerLimits": "功耗墙",
+  "panel.turbo": "睿频",
+  "panel.turboOn": "开启",
+  "panel.turboOff": "关闭",
+  "values.frequency": "%1 MHz · 最高 %2 MHz",
+  "values.powerLimits": "%1 W / %2 W",
+  "values.cpuCap": "上限 %1%"
 }

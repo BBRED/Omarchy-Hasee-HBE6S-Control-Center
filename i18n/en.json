@@ -83,5 +83,14 @@
   "battery.stateDischarging": "Discharging",
   "battery.stateNotCharging": "Not charging",
   "battery.stateEmpty": "Empty",
-  "battery.stateUnknown": "Unknown"
+  "battery.stateUnknown": "Unknown",
+  "panel.cpuPower": "Package power",
+  "panel.frequency": "Frequency",
+  "panel.powerLimits": "Power limits",
+  "panel.turbo": "Turbo",
+  "panel.turboOn": "enabled",
+  "panel.turboOff": "disabled",
+  "values.frequency": "%1 MHz · max %2 MHz",
+  "values.powerLimits": "%1 W / %2 W",
+  "values.cpuCap": "cap %1%"
 }

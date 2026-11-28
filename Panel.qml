@@ -741,6 +741,46 @@ Panel {
             label: strings.t("panel.threads")
             value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
           }
+
+          StatRow {
+            visible: root.cpu !== null && root.cpu.power !== null
+            label: strings.t("panel.cpuPower")
+            value: root.cpu && root.cpu.power !== null ? watts(root.cpu.power) : ""
+          }
+
+          StatRow {
+            visible: root.cpu !== null && root.cpu.freqCur !== null
+            label: strings.t("panel.frequency")
+            value: root.cpu && root.cpu.freqCur !== null
+              ? strings.t("values.frequency")
+                  .arg(numbered(root.cpu.freqCur, 0))
+                  .arg(root.cpu.freqMax !== null ? numbered(root.cpu.freqMax, 0) : "\u2014")
+              : ""
+          }
+
+          StatRow {
+            visible: root.cpu !== null && (root.cpu.pl1 !== null || root.cpu.pl2 !== null)
+            label: strings.t("panel.powerLimits")
+            value: root.cpu
+              ? strings.t("values.powerLimits")
+                  .arg(root.cpu.pl1 !== null ? numbered(root.cpu.pl1, 0) : "\u2014")
+                  .arg(root.cpu.pl2 !== null ? numbered(root.cpu.pl2, 0) : "\u2014")
+              : ""
+          }
+
+          StatRow {
+            visible: root.cpu !== null && (root.cpu.noTurbo !== null || root.cpu.maxPerfPct !== null)
+            label: strings.t("panel.turbo")
+            value: {
+              var _lang = strings.language
+              if (!root.cpu) return ""
+              var state = root.cpu.noTurbo === true ? strings.t("panel.turboOff")
+                : root.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
+              var cap = root.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(root.cpu.maxPerfPct, 0)) : ""
+              if (state !== "" && cap !== "") return state + " \u00b7 " + cap
+              return state !== "" ? state : cap
+            }
+          }
         }
 
         // ---------- GPU ----------

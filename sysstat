@@ -29,6 +29,11 @@ ec_helper=${ZSH_EC_FAN_HELPER:-/usr/local/libexec/zsh.system-monitor/ec-fan-rpm}
 ec_published=${ZSH_EC_PUBLISHED:-/run/zsh-system-monitor/fan}
 ec_state_file=${ZSH_EC_STATE:-/run/zsh-system-monitor/state}
 
+# CPU power envelope and frequency: plain sysfs, readable as a user.
+rapl_dir=${ZSH_RAPL:-/sys/class/powercap/intel-rapl/intel-rapl:0}
+pstate_dir=${ZSH_PSTATE:-/sys/devices/system/cpu/intel_pstate}
+cpu_dir=${ZSH_CPUDIR:-/sys/devices/system/cpu}
+
 # Field separator for the probe records below. A unit separator, not a tab:
 # `read` collapses runs of IFS whitespace, which would merge the empty fields of
 # a figure the machine does not report, and no printable name contains this byte.
@@ -144,6 +149,47 @@ cpu_temp() {
     done
   fi
   [[ -n $best ]] && printf '%s' "$best"
+}
+
+# Average current core frequency in MHz, plus the maximum the CPU can boost to.
+cpu_frequencies() {
+  local f sum=0 n=0 cur
+  for f in "$cpu_dir"/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+    [[ -r $f ]] || continue
+    cur=$(cat "$f" 2>/dev/null) || continue
+    [[ $cur =~ ^[0-9]+$ ]] || continue
+    sum=$(( sum + cur ))
+    n=$(( n + 1 ))
+  done
+  (( n > 0 )) && printf '%s' $(( sum / n / 1000 ))
+}
+
+cpu_max_freq() {
+  local f v max=""
+  for f in "$cpu_dir"/cpu[0-9]*/cpufreq/cpuinfo_max_freq; do
+    [[ -r $f ]] || continue
+    v=$(cat "$f" 2>/dev/null) || continue
+    [[ $v =~ ^[0-9]+$ ]] || continue
+    if [[ -z $max ]] || (( v > max )); then max=$v; fi
+  done
+  [[ -n $max ]] && printf '%s' $(( max / 1000 ))
+}
+
+# RAPL limits are uW; the panel shows whole watts.
+rapl_limit_w() { # constraint index
+  local f="$rapl_dir/constraint_$1_power_limit_uw" v
+  [[ -r $f ]] || return 1
+  v=$(cat "$f" 2>/dev/null) || return 1
+  [[ $v =~ ^[0-9]+$ ]] || return 1
+  printf '%s' $(( v / 1000000 ))
+}
+
+pstate_int() { # file name
+  local f="$pstate_dir/$1" v
+  [[ -r $f ]] || return 1
+  v=$(cat "$f" 2>/dev/null) || return 1
+  [[ $v =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$v"
 }
 
 cpu_load() { # the three load averages, space separated
@@ -346,7 +392,13 @@ ec_state() {
         (.cpuFan // "null"), (.gpuFan // "null"), (.fanMode // "null"),
         (if ((.oc.core | type) == "number") and ((.oc.mem | type) == "number")
            then {core: .oc.core, mem: .oc.mem} else null end | tostring),
-        ((.lighting // null) | tojson)
+        ((.lighting // null) | tojson),
+        ((.cpu.cpuPower // "null") | tostring),
+        ((.cpu.pl1 // "null") | tostring),
+        ((.cpu.pl2 // "null") | tostring),
+        ((.cpu.maxPerfPct // "null") | tostring),
+        ((.cpu.noTurbo // "null") | tostring),
+        ((.cpu.epp // "null") | tostring)
       ] | map(tostring) | @tsv' "$candidate" 2>/dev/null && return 0
   done
   return 1
@@ -621,6 +673,22 @@ JSON
   fi
   [[ ! -e $request_dir/mode-9* ]] || fail "ec-command created a file for a rejected name"
 
+  # CPU envelope: readable sysfs (frequencies, limits, turbo state).
+  mkdir -p "$tmp/rapl" "$tmp/pstate" "$tmp/cpu0/cpufreq"
+  printf '%s\n' 105000000 > "$tmp/rapl/constraint_0_power_limit_uw"
+  printf '%s\n' 157000000 > "$tmp/rapl/constraint_1_power_limit_uw"
+  printf '%s\n' 100 > "$tmp/pstate/max_perf_pct"
+  printf '%s\n' 0 > "$tmp/pstate/no_turbo"
+  printf '%s\n' 2200000 > "$tmp/cpu0/cpufreq/scaling_cur_freq"
+  printf '%s\n' 5400000 > "$tmp/cpu0/cpufreq/cpuinfo_max_freq"
+  printf '%s\n' balance_performance > "$tmp/cpu0/cpufreq/energy_performance_preference"
+  out=$(ZSH_RAPL="$tmp/rapl" ZSH_PSTATE="$tmp/pstate" ZSH_CPUDIR="$tmp" \
+    ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  assert "$out" '.cpu.pl1 == 105 and .cpu.pl2 == 157' "the RAPL limits were not read"
+  assert "$out" '.cpu.maxPerfPct == 100 and .cpu.noTurbo == 0' "the HWP knobs were not read"
+  assert "$out" '.cpu.freqCur == 2200 and .cpu.freqMax == 5400' "the frequencies were not read"
+  assert "$out" '.cpu.epp == "balance_performance"' "the energy preference was not read"
+
   # Two polls in a row: the second reads the counters the first stored.
   out=$(XDG_RUNTIME_DIR="$tmp" bash "$0")
   [[ -f $tmp/zsh.system-monitor-$(id -u)/cpu.stat ]] || fail "cpu state file was not written"
@@ -648,22 +716,56 @@ JSON
 
 main() {
   local usage temp load cores cpu_json gpu_json fan_json mem_json record
+  local package_w freq_cur freq_max pl1 pl2 no_turbo max_perf_pct epp
   local gvendor gname gutil gtemp gfan gpower gused gtotal
   local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
   local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-    ec_fan_mode ec_oc ec_lighting
+    ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp
+
+  # The bridge state is read once here: the CPU envelope and the fans both
+  # need it.
+  state_line=$(ec_state) || state_line=""
+  ec_mode=null ec_power=null ec_fanfull=null ec_aou=null ec_oc=null ec_lighting=null
+  ec_cpu_fan="" ec_gpu_fan="" ec_fan_mode=""
+  b_power=null b_pl1=null b_pl2=null b_pct=null b_noturbo=null b_epp=null
+  if [[ -n $state_line ]]; then
+    IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
+      ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp <<<"$state_line"
+  fi
 
   usage=$(cpu_usage)
   temp=$(cpu_temp)
+  freq_cur=$(cpu_frequencies)
+  freq_max=$(cpu_max_freq)
+  pl1=$(rapl_limit_w 0)
+  pl2=$(rapl_limit_w 1)
+  no_turbo=$(pstate_int no_turbo)
+  max_perf_pct=$(pstate_int max_perf_pct)
+  epp=$(cat "$cpu_dir/cpu0/cpufreq/energy_performance_preference" 2>/dev/null)
+  # The bridge reads the root-only energy counter; prefer its numbers.
+  [[ ${b_power:-null} != null ]] && package_w=$b_power
+  [[ ${b_pl1:-null} != null ]] && pl1=$b_pl1
+  [[ ${b_pl2:-null} != null ]] && pl2=$b_pl2
+  [[ ${b_pct:-null} != null ]] && max_perf_pct=$b_pct
+  [[ ${b_noturbo:-null} != null ]] && no_turbo=$b_noturbo
+  [[ ${b_epp:-null} != null ]] && epp=$b_epp
   load=$(cpu_load)
   cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
   [[ $cores =~ ^[0-9]+$ ]] || cores=""
 
-  cpu_json=$(printf '{"usage":%s,"temp":%s,"load":[%s],"cores":%s}' \
+  cpu_json=$(printf '{"usage":%s,"temp":%s,"load":[%s],"cores":%s,"power":%s,"freqCur":%s,"freqMax":%s,"pl1":%s,"pl2":%s,"noTurbo":%s,"maxPerfPct":%s,"epp":%s}' \
     "$(json_num "${usage:-}")" \
     "$(json_num "${temp:-}")" \
     "$(printf '%s' "${load:-}" | awk '{ printf "%s,%s,%s", ($1 == "" ? "null" : $1), ($2 == "" ? "null" : $2), ($3 == "" ? "null" : $3) }')" \
-    "$(json_num "${cores:-}")")
+    "$(json_num "${cores:-}")" \
+    "$(json_num "${package_w:-}")" \
+    "$(json_num "${freq_cur:-}")" \
+    "$(json_num "${freq_max:-}")" \
+    "$(json_num "${pl1:-}")" \
+    "$(json_num "${pl2:-}")" \
+    "$([[ ${no_turbo:-} =~ ^[0-9]+$ ]] && echo "$no_turbo" || echo null)" \
+    "$(json_num "${max_perf_pct:-}")" \
+    "$([[ -n ${epp:-} ]] && printf '"%s"' "$(plain "$epp")" || echo null)")
 
   gpu_json="null"
   record=$(gpu_record)
@@ -702,10 +804,7 @@ main() {
   # The bridge knows more than the fan file: which fan is the CPU's, the thermal
   # mode, the power source, and the two toggles. When it is installed its state
   # is authoritative for all of it.
-  ec_mode=null ec_power=null ec_fanfull=null ec_aou=null
-  if state_line=$(ec_state) && [[ -n $state_line ]]; then
-    IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-      ec_fan_mode ec_oc ec_lighting <<<"$state_line"
+  if [[ -n $state_line ]]; then
     ec_reader_ok=true
     if [[ $ec_cpu_fan =~ ^[0-9]+$ ]]; then
       fan_json=$(printf '{"rpm":%s,"label":"ec","role":"cpu","mode":%s}' \

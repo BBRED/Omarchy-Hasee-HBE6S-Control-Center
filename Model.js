@@ -112,6 +112,14 @@ function parseStats(raw) {
     out.cpu.usage = num(cpu.usage, 0, 100)
     out.cpu.temp = num(cpu.temp, -40, 150)
     out.cpu.cores = num(cpu.cores, 0, 4096)
+    out.cpu.power = num(cpu.power, 0, 500)
+    out.cpu.freqCur = num(cpu.freqCur, 0, 20000)
+    out.cpu.freqMax = num(cpu.freqMax, 0, 20000)
+    out.cpu.pl1 = num(cpu.pl1, 0, 1000)
+    out.cpu.pl2 = num(cpu.pl2, 0, 2000)
+    out.cpu.maxPerfPct = num(cpu.maxPerfPct, 1, 100)
+    out.cpu.noTurbo = cpu.noTurbo === 1 ? true : (cpu.noTurbo === 0 ? false : null)
+    out.cpu.epp = typeof cpu.epp === "string" && /^[a-z_]{4,24}$/.test(cpu.epp) ? cpu.epp : ""
     if (Array.isArray(cpu.load)) {
       for (var i = 0; i < Math.min(cpu.load.length, 3); i++) {
         var l = num(cpu.load[i], 0, 100000)
