@@ -60,7 +60,7 @@ GPU fan                             980 转/分 · auto
   a page is taller than that (short laptop panels), it scrolls — mouse wheel,
   `j` / `k`, or the arrow keys — and a small ↕ appears in the corner while it
   can.
-- `omarchy-shell zsh.system-monitor toggle` opens it from a keybinding.
+- `omarchy-shell Hasee-HBE6S-Control-Center toggle` opens it from a keybinding.
 - Bars on other monitors follow a refresh; only the panel refreshes faster
   (twice the interval) because that is the only time someone is reading it.
 
@@ -78,9 +78,9 @@ shell API, so a click there takes effect at once:
 | `barShowGpu` | `true` | Show the GPU group in the bar. |
 
 ```bash
-omarchy bar set zsh.system-monitor refreshIntervalSec 5
-omarchy bar set zsh.system-monitor barFigures temperature
-omarchy bar set zsh.system-monitor barShowGpu false
+omarchy bar set Hasee-HBE6S-Control-Center refreshIntervalSec 5
+omarchy bar set Hasee-HBE6S-Control-Center barFigures temperature
+omarchy bar set Hasee-HBE6S-Control-Center barShowGpu false
 ```
 
 ## What it reads
@@ -92,7 +92,7 @@ bar poll is slower than the panel's.
 
 | Figure | Source |
 |---|---|
-| CPU usage | `/proc/stat` delta against the previous poll, kept in `$XDG_RUNTIME_DIR/zsh.system-monitor-$UID/cpu.stat` |
+| CPU usage | `/proc/stat` delta against the previous poll, kept in `$XDG_RUNTIME_DIR/Hasee-HBE6S-Control-Center-$UID/cpu.stat` |
 | CPU temperature | `coretemp` / `k10temp` / `zenpower` / `cpu_thermal` `temp1_input`, else the hottest non-storage hwmon chip |
 | GPU | `nvidia-smi` (usage, temp, fan %, power, VRAM); AMD via `gpu_busy_percent` in sysfs; a name-only section for anything else |
 | Fan | the fastest `fan*_input` in `/sys/class/hwmon`, else the ThinkPad ACPI fan, else both embedded-controller fans (below) |
@@ -165,15 +165,15 @@ The ports need root, so one small service owns them and the widget never asks
 for a privilege:
 
 ```bash
-sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader
+sudo ~/.config/omarchy/plugins/Hasee-HBE6S-Control-Center/install-fan-reader
 ```
 
 | Path | Mode | Purpose |
 |---|---|---|
-| `/usr/local/libexec/zsh-system-monitor/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of sixteen action names — nine hardware actions on the EC mailbox plus seven keyboard-lighting commands — and validated lighting requests |
-| `/etc/systemd/system/zsh-system-monitor-fan.service` | root 0644 | runs it, restarts if it dies |
-| `/run/zsh-system-monitor/state` | 0644 | the JSON the widget reads (fan, mode, power, switches, GPU offsets, lighting zones, `blocked` / `disabled`) |
-| /run/user/\*/zsh-system-monitor/cmd | user 0700 | inbox: most actions are a **file name** (`mode-2`, `fanfull-on`, …); lighting values arrive as `light.json` |
+| `/usr/local/libexec/Hasee-HBE6S-Control-Center/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of sixteen action names — nine hardware actions on the EC mailbox plus seven keyboard-lighting commands — and validated lighting requests |
+| `/etc/systemd/system/Hasee-HBE6S-Control-Center-fan.service` | root 0644 | runs it, restarts if it dies |
+| `/run/Hasee-HBE6S-Control-Center/state` | 0644 | the JSON the widget reads (fan, mode, power, switches, GPU offsets, lighting zones, `blocked` / `disabled`) |
+| /run/user/\*/Hasee-HBE6S-Control-Center/cmd | user 0700 | inbox: most actions are a **file name** (`mode-2`, `fanfull-on`, …); lighting values arrive as `light.json` |
 
 Design notes:
 
@@ -235,9 +235,9 @@ The rails around them:
   `lighting.disabled` (bool). The panel shows that reason in red instead of
   pretending a click worked; restarting the bridge service clears the latch and
   tries once more.
-- `/run/zsh-system-monitor/lighting-off` is a hard kill switch: while that marker
+- `/run/Hasee-HBE6S-Control-Center/lighting-off` is a hard kill switch: while that marker
   file exists the bridge refuses every lighting request and publishes
-  `"disabled": true`. `sudo touch /run/zsh-system-monitor/lighting-off` to set
+  `"disabled": true`. `sudo touch /run/Hasee-HBE6S-Control-Center/lighting-off` to set
   it, `sudo rm` to take it away; everything outside lighting keeps working.
 
 Two reports from the vendor app were deliberately **retired**: neither exists
@@ -312,14 +312,14 @@ fan rows on the Overview page carry the install / remove button, and the same
 actions are available over IPC:
 
 ```bash
-omarchy-shell zsh.system-monitor installReader       # install the bridge
-omarchy-shell zsh.system-monitor uninstallReader     # remove it
-omarchy-shell zsh.system-monitor setMode 2           # 1 office, 2 gaming, 3 turbo
-omarchy-shell zsh.system-monitor fanFull true
-omarchy-shell zsh.system-monitor aou true           # right-hand USB port while off
-omarchy-shell zsh.system-monitor oc true            # GPU clock offsets
-omarchy-shell zsh.system-monitor displayMode night  # standard | eye | night
-omarchy-shell zsh.system-monitor screenOff
+omarchy-shell Hasee-HBE6S-Control-Center installReader       # install the bridge
+omarchy-shell Hasee-HBE6S-Control-Center uninstallReader     # remove it
+omarchy-shell Hasee-HBE6S-Control-Center setMode 2           # 1 office, 2 gaming, 3 turbo
+omarchy-shell Hasee-HBE6S-Control-Center fanFull true
+omarchy-shell Hasee-HBE6S-Control-Center aou true           # right-hand USB port while off
+omarchy-shell Hasee-HBE6S-Control-Center oc true            # GPU clock offsets
+omarchy-shell Hasee-HBE6S-Control-Center displayMode night  # standard | eye | night
+omarchy-shell Hasee-HBE6S-Control-Center screenOff
 ```
 
 The same actions as file names in the bridge's inbox, without going through the

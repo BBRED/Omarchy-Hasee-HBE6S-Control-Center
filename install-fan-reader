@@ -4,14 +4,14 @@
 # vendor control-center features (thermal modes, fan full speed, charge-while-off).
 #
 # Run it as root from your own account:
-#   sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader
-#   sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader --uninstall
+#   sudo ~/.config/omarchy/plugins/Hasee-HBE6S-Control-Center/install-fan-reader
+#   sudo ~/.config/omarchy/plugins/Hasee-HBE6S-Control-Center/install-fan-reader --uninstall
 #
 # What it changes, and nothing else:
-#   /usr/local/libexec/zsh-system-monitor/ec-bridge           0755
-#   /etc/systemd/system/zsh-system-monitor-fan.service       0644
-#   /run/zsh-system-monitor/state                           0644, rewritten every 1.5 s
-#   /run/zsh-system-monitor/fan                             0644, same data, older format
+#   /usr/local/libexec/Hasee-HBE6S-Control-Center/ec-bridge           0755
+#   /etc/systemd/system/Hasee-HBE6S-Control-Center-fan.service       0644
+#   /run/Hasee-HBE6S-Control-Center/state                           0644, rewritten every 1.5 s
+#   /run/Hasee-HBE6S-Control-Center/fan                             0644, same data, older format
 #
 # The service runs as root because the EC mailbox is on I/O ports. It reads
 # state and performs a fixed table of nine actions; the widget asks for an
@@ -22,11 +22,11 @@ set -euo pipefail
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-helper_dst=/usr/local/libexec/zsh-system-monitor/ec-bridge
-unit_name=zsh-system-monitor-fan.service
+helper_dst=/usr/local/libexec/Hasee-HBE6S-Control-Center/ec-bridge
+unit_name=Hasee-HBE6S-Control-Center-fan.service
 unit_dst=/etc/systemd/system/$unit_name
-state_dir=/run/zsh-system-monitor
-legacy_sudoers=/etc/sudoers.d/zsh-system-monitor
+state_dir=/run/Hasee-HBE6S-Control-Center
+legacy_sudoers=/etc/sudoers.d/Hasee-HBE6S-Control-Center
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || {
   echo "install-fan-reader: run this with sudo" >&2
@@ -41,7 +41,7 @@ if [[ ${1:-} == --uninstall ]]; then
   stop_service
   rm -f "$unit_dst" \
         "$helper_dst" \
-        /usr/local/libexec/zsh-system-monitor/ec-fan-rpm \
+        /usr/local/libexec/Hasee-HBE6S-Control-Center/ec-fan-rpm \
         "$legacy_sudoers"
   rmdir "$(dirname -- "$helper_dst")" 2>/dev/null || true
   rm -rf "$state_dir" 2>/dev/null || true
@@ -71,8 +71,8 @@ install -d -o root -g root -m 0755 "$(dirname -- "$helper_dst")"
 install -o root -g root -m 0755 -- "$bridge_src" "$helper_dst"
 install -d -o root -g root -m 0755 "$state_dir"
 
-inbox="/run/user/$uid/zsh-system-monitor/cmd"
-install -d -o "$user" -g "$(id -gn "$user")" -m 0700 "/run/user/$uid/zsh-system-monitor" "$inbox"
+inbox="/run/user/$uid/Hasee-HBE6S-Control-Center/cmd"
+install -d -o "$user" -g "$(id -gn "$user")" -m 0700 "/run/user/$uid/Hasee-HBE6S-Control-Center" "$inbox"
 
 cat > "$unit_dst" <<UNIT
 [Unit]
@@ -94,7 +94,7 @@ chmod 0644 "$unit_dst"
 
 # The earlier designs granted a NOPASSWD sudo command and ran a fan-only
 # publisher; the bridge replaces both.
-rm -f "$legacy_sudoers" /usr/local/libexec/zsh-system-monitor/ec-fan-rpm
+rm -f "$legacy_sudoers" /usr/local/libexec/Hasee-HBE6S-Control-Center/ec-fan-rpm
 
 systemctl daemon-reload
 systemctl enable --now "$unit_name" >/dev/null

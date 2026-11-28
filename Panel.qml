@@ -15,8 +15,8 @@ import "Model.js" as Model
 // built-in label, so each group keeps its glyph beside its own numbers.
 Panel {
   id: root
-  moduleName: "zsh.system-monitor"
-  ipcTarget: "zsh.system-monitor"
+  moduleName: "Hasee-HBE6S-Control-Center"
+  ipcTarget: "Hasee-HBE6S-Control-Center"
   // manageIpc: false so this panel can own the single IPC handler for the
   // target, which is also where the refresh method lives.
   manageIpc: false
@@ -78,7 +78,10 @@ Panel {
   // The busiest read or write seen on any drive so far, which is the scale the
   // per-drive I/O bars use; it starts at 100 MB/s so light traffic is still
   // visible and grows to whatever the machine actually does.
-  property real ioPeak: 100
+  // Line-chart colours: reading / downloading is green, writing / uploading is
+  // amber, so the two series are told apart without a legend.
+  readonly property color readColour: Qt.rgba(0.30, 0.80, 0.45, 1)
+  readonly property color writeColour: Qt.rgba(0.98, 0.62, 0.18, 1)
   // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
   readonly property var perCore: root.cpu && Array.isArray(root.cpu.perCore) ? root.cpu.perCore : []
   readonly property int perCorePeak: {
@@ -491,7 +494,7 @@ Panel {
   }
 
   ShellIpc {
-    target: "zsh.system-monitor"
+    target: "Hasee-HBE6S-Control-Center"
 
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -565,17 +568,6 @@ Panel {
         while (history.length > 60) history.shift()
         root.loadHistory = history
       }
-      var peak = root.ioPeak
-      var drives = parsed && parsed.disk ? parsed.disk.drives : null
-      if (Array.isArray(drives)) {
-        for (var d = 0; d < drives.length; d++) {
-          var drive = drives[d]
-          if (!drive) continue
-          if (typeof drive.readMb === "number" && drive.readMb > peak) peak = drive.readMb
-          if (typeof drive.writeMb === "number" && drive.writeMb > peak) peak = drive.writeMb
-        }
-      }
-      if (peak !== root.ioPeak) root.ioPeak = peak
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
@@ -919,55 +911,96 @@ Panel {
               id: driveBlock
               required property var modelData
               width: parent.width
-              spacing: Style.space(6)
+              spacing: Style.space(4)
+
+              // Read and write samples for this drive, so the chart has a short
+              // history instead of one instantaneous figure.
+              property var ioHistory: []
 
               readonly property var mount: root.mountForDrive(modelData.name)
 
-              Meter {
-                visible: driveBlock.mount !== null
-                label: modelData.name
-                  + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
-                value: driveBlock.mount ? root.percent(driveBlock.mount.usage) : ""
-                split: driveBlock.mount && driveBlock.mount.usedGb !== null
-                  ? strings.t("values.usedGb").arg(numbered(driveBlock.mount.usedGb, 1))
-                  : ""
-                fraction: fill(driveBlock.mount ? driveBlock.mount.usage : null, 100)
+              Connections {
+                target: root
+                function onStatsChanged() {
+                  var drives = root.disk && root.disk.drives ? root.disk.drives : []
+                  for (var i = 0; i < drives.length; i++) {
+                    if (!drives[i] || drives[i].name !== driveBlock.modelData.name) continue
+                    var next = driveBlock.ioHistory.slice()
+                    next.push([drives[i].readMb || 0, drives[i].writeMb || 0])
+                    while (next.length > 60) next.shift()
+                    driveBlock.ioHistory = next
+                  }
+                }
               }
 
-              Row {
-                id: driveIo
+              // The memory-style row, without a bar: used / total and percent.
+              StatRow {
+                label: modelData.name
+                  + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
+                value: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
+                  ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
+                    + (driveBlock.mount.usage !== null ? " \u00b7 " + root.percent(driveBlock.mount.usage) : "")
+                  : "\u2014"
+              }
+
+              // Read (green) and write (amber) over the last samples.
+              LineChart {
                 width: parent.width
-                spacing: Style.space(8)
-
-                Meter {
-                  width: (driveIo.width - driveIo.spacing) / 2
-                  label: strings.t("io.read")
-                  value: root.rateMb(modelData.readMb)
-                  fraction: Math.min(1, (modelData.readMb || 0) / Math.max(1, root.ioPeak))
-                }
-
-                Meter {
-                  width: (driveIo.width - driveIo.spacing) / 2
-                  label: strings.t("io.write")
-                  value: root.rateMb(modelData.writeMb)
-                  fraction: Math.min(1, (modelData.writeMb || 0) / Math.max(1, root.ioPeak))
-                }
+                visible: driveBlock.ioHistory.length > 1
+                series: driveBlock.ioHistory.length > 1
+                  ? [driveBlock.ioHistory.map(function(sample) { return sample[0] }),
+                     driveBlock.ioHistory.map(function(sample) { return sample[1] })]
+                  : []
+                colours: [root.readColour, root.writeColour]
+                floor: 1
               }
             }
           }
 
-          // One row per network source (Wi-Fi, ethernet, Bluetooth tethering,
-          // VPN), each with its own traffic; falls back to the totals when the
-          // interface list is missing.
           Repeater {
             model: root.net && root.net.interfaces ? root.net.interfaces : []
 
-            StatRow {
+            Column {
+              id: netBlock
               required property var modelData
-              label: modelData.name
-              value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
-                + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
-                + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+              width: parent.width
+              spacing: Style.space(4)
+
+              // Download and upload samples for this interface.
+              property var netHistory: []
+
+              Connections {
+                target: root
+                function onStatsChanged() {
+                  var list = root.net && root.net.interfaces ? root.net.interfaces : []
+                  for (var i = 0; i < list.length; i++) {
+                    if (!list[i] || list[i].name !== netBlock.modelData.name) continue
+                    var next = netBlock.netHistory.slice()
+                    next.push([list[i].rxKb || 0, list[i].txKb || 0])
+                    while (next.length > 60) next.shift()
+                    netBlock.netHistory = next
+                  }
+                }
+              }
+
+              StatRow {
+                label: modelData.name
+                value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
+                  + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
+                  + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+              }
+
+              // Download (green) and upload (amber) over the last samples.
+              LineChart {
+                width: parent.width
+                visible: netBlock.netHistory.length > 1
+                series: netBlock.netHistory.length > 1
+                  ? [netBlock.netHistory.map(function(sample) { return sample[0] }),
+                     netBlock.netHistory.map(function(sample) { return sample[1] })]
+                  : []
+                colours: [root.readColour, root.writeColour]
+                floor: 10
+              }
             }
           }
 
@@ -1572,12 +1605,47 @@ Panel {
           Repeater {
             model: root.net && root.net.interfaces ? root.net.interfaces : []
 
-            StatRow {
+            Column {
+              id: netBlock
               required property var modelData
-              label: modelData.name
-              value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
-                + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
-                + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+              width: parent.width
+              spacing: Style.space(4)
+
+              // Download and upload samples for this interface.
+              property var netHistory: []
+
+              Connections {
+                target: root
+                function onStatsChanged() {
+                  var list = root.net && root.net.interfaces ? root.net.interfaces : []
+                  for (var i = 0; i < list.length; i++) {
+                    if (!list[i] || list[i].name !== netBlock.modelData.name) continue
+                    var next = netBlock.netHistory.slice()
+                    next.push([list[i].rxKb || 0, list[i].txKb || 0])
+                    while (next.length > 60) next.shift()
+                    netBlock.netHistory = next
+                  }
+                }
+              }
+
+              StatRow {
+                label: modelData.name
+                value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
+                  + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
+                  + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+              }
+
+              // Download (green) and upload (amber) over the last samples.
+              LineChart {
+                width: parent.width
+                visible: netBlock.netHistory.length > 1
+                series: netBlock.netHistory.length > 1
+                  ? [netBlock.netHistory.map(function(sample) { return sample[0] }),
+                     netBlock.netHistory.map(function(sample) { return sample[1] })]
+                  : []
+                colours: [root.readColour, root.writeColour]
+                floor: 10
+              }
             }
           }
 
@@ -2117,6 +2185,57 @@ Panel {
 
   // A labelled meter: the reading sits opposite the label, the bar underneath
   // fills to the fraction, and an optional split reading sits beside the value.
+  // A small line chart for two series of samples (read/write, down/up). The
+  // scale follows the peak in the window, floored so an idle machine is flat
+  // rather than noise.
+  component LineChart: Canvas {
+    property var series: []
+    property var colours: []
+    property real floor: 1
+
+    height: Style.space(38)
+    onSeriesChanged: requestPaint()
+    onColoursChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+
+    onPaint: {
+      var ctx = getContext("2d")
+      ctx.clearRect(0, 0, width, height)
+      if (!series || series.length === 0) return
+      var first = series[0]
+      if (!first || first.length < 2) return
+      var peak = floor
+      for (var s = 0; s < series.length; s++) {
+        var values = series[s] || []
+        for (var i = 0; i < values.length; i++)
+          if (typeof values[i] === "number" && values[i] > peak) peak = values[i]
+      }
+      // baseline
+      ctx.strokeStyle = Commons.Util.alpha(root.foreground, 0.12)
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(0, height - 1)
+      ctx.lineTo(width, height - 1)
+      ctx.stroke()
+      ctx.lineWidth = Math.max(1, Style.space(1))
+      for (var k = 0; k < series.length; k++) {
+        var points = series[k] || []
+        if (points.length < 2) continue
+        ctx.strokeStyle = colours[k] ? colours[k] : root.foreground
+        ctx.beginPath()
+        for (var j = 0; j < points.length; j++) {
+          var x = width * j / (points.length - 1)
+          var value = typeof points[j] === "number" ? points[j] : 0
+          var y = (height - 2) - (height - 4) * Math.min(1, value / peak)
+          if (j === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+      }
+    }
+  }
+
   component Meter: Item {
     id: meter
     property string label: ""

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EC bridge for the zsh.system-monitor bar widget.
+"""EC bridge for the Hasee-HBE6S-Control-Center bar widget.
 
 Talks to the notebook's embedded controller through the mailbox at I/O ports
 0x6C (selector) and 0x68 (command / response). That is the same interface the
@@ -22,7 +22,7 @@ driver, and the command bytes below are taken from its ECManager.cs:
         32          CPU temperature, degrees C
         35          GPU temperature, degrees C
 
-What it publishes, every interval, to /run/zsh-system-monitor/state (0644):
+What it publishes, every interval, to /run/Hasee-HBE6S-Control-Center/state (0644):
 
     {"ts":..., "mode":2, "power":3, "fanfull":0, "aou":0,
      "cpuFan":2301, "gpuFan":2321, "cpuTemp":59, "gpuTemp":48, "fanMode":"auto"}
@@ -1029,7 +1029,7 @@ def self_test():
 def main(argv):
     parser = argparse.ArgumentParser(description="EC bridge for the system monitor widget")
     parser.add_argument("--interval", type=float, default=1.5, help="seconds between readings")
-    parser.add_argument("--state-dir", default="/run/zsh-system-monitor")
+    parser.add_argument("--state-dir", default="/run/Hasee-HBE6S-Control-Center")
     parser.add_argument("--inbox", default=os.environ.get("EC_BRIDGE_INBOX", ""),
                         help="directory whose file names are commands")
     parser.add_argument("--ec-ram", default="/sys/kernel/debug/ec/ec0/io")

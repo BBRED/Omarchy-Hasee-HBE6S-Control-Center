@@ -5,7 +5,7 @@
 #   ec-fan-rpm                 print one "<rpm|na> <auto|max>" line per fan
 #   ec-fan-rpm --probe         print the candidate bytes, for checking the map
 #   ec-fan-rpm --publish [SEC] keep publishing both fans to
-#                              /run/zsh-system-monitor/fan (one line per fan)
+#                              /run/Hasee-HBE6S-Control-Center/fan (one line per fan)
 #
 # Hasee/Uniwill boards (this one: HBE6S, i9-13900HX) expose no fan hwmon node
 # and no ACPI fan interface, so the tachometers are only visible in embedded
@@ -27,8 +27,8 @@
 set -uo pipefail
 
 # The self-test points this at a fixture; the installed helper reads the real EC.
-io=${ZSH_EC_IO:-/sys/kernel/debug/ec/ec0/io}
-publish_dir=${ZSH_EC_PUBLISH_DIR:-/run/zsh-system-monitor}
+io=${HASEE_EC_IO:-/sys/kernel/debug/ec/ec0/io}
+publish_dir=${HASEE_EC_PUBLISH_DIR:-/run/Hasee-HBE6S-Control-Center}
 
 usage() {
   echo "usage: ec-fan-rpm [--probe | --publish [SECONDS]]" >&2

@@ -26,7 +26,7 @@ case $name in
     ;;
 esac
 
-dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zsh-system-monitor/cmd
+dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/Hasee-HBE6S-Control-Center/cmd
 if ! mkdir -p "$dir" 2>/dev/null; then
   echo "ec-command: cannot create $dir" >&2
   exit 1

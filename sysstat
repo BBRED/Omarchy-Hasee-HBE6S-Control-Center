@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# One poll of machine state for the zsh.system-monitor bar widget, printed as
+# One poll of machine state for the Hasee-HBE6S-Control-Center bar widget, printed as
 # JSON: CPU usage and temperature, GPU usage/temperature/power/VRAM, fan speed,
 # memory, disk and network rates, the disks and mounts behind them, and the
 # busiest processes. Every probe is best-effort, so a figure this machine cannot
@@ -19,7 +19,7 @@
 
 set -uo pipefail
 
-state_dir="${XDG_RUNTIME_DIR:-/tmp}/zsh.system-monitor-$(id -u)"
+state_dir="${XDG_RUNTIME_DIR:-/tmp}/Hasee-HBE6S-Control-Center-$(id -u)"
 state_file="$state_dir/cpu.stat"
 
 # The collectors read /proc and sysfs directly. Every path they read can be
@@ -45,17 +45,17 @@ stamp_now() {
 # other Uniwill boards) have no hwmon fan at all, and EC RAM is root-only. This
 # is the narrow reader the plugin's install-fan-reader puts in place, plus the
 # sudoers grant that lets the widget poll it without a prompt.
-ec_helper=${ZSH_EC_FAN_HELPER:-/usr/local/libexec/zsh.system-monitor/ec-fan-rpm}
+ec_helper=${HASEE_EC_FAN_HELPER:-/usr/local/libexec/Hasee-HBE6S-Control-Center/ec-fan-rpm}
 # A root service publishes the reading here, world-readable, so the widget needs
 # no privilege at all. The runtime fallback is where a test or a hand-run
 # publisher puts it.
-ec_published=${ZSH_EC_PUBLISHED:-/run/zsh-system-monitor/fan}
-ec_state_file=${ZSH_EC_STATE:-/run/zsh-system-monitor/state}
+ec_published=${HASEE_EC_PUBLISHED:-/run/Hasee-HBE6S-Control-Center/fan}
+ec_state_file=${HASEE_EC_STATE:-/run/Hasee-HBE6S-Control-Center/state}
 
 # CPU power envelope and frequency: plain sysfs, readable as a user.
-rapl_dir=${ZSH_RAPL:-/sys/class/powercap/intel-rapl/intel-rapl:0}
-pstate_dir=${ZSH_PSTATE:-/sys/devices/system/cpu/intel_pstate}
-cpu_dir=${ZSH_CPUDIR:-/sys/devices/system/cpu}
+rapl_dir=${HASEE_RAPL:-/sys/class/powercap/intel-rapl/intel-rapl:0}
+pstate_dir=${HASEE_PSTATE:-/sys/devices/system/cpu/intel_pstate}
+cpu_dir=${HASEE_CPUDIR:-/sys/devices/system/cpu}
 
 # Field separator for the probe records below. A unit separator, not a tab:
 # `read` collapses runs of IFS whitespace, which would merge the empty fields of
@@ -472,7 +472,7 @@ fan_probe() {
 # Both the current two-line file and the older single-line one are understood.
 ec_fans() { # "rpmA<sep>modeA<sep>rpmB<sep>modeB"
   local out rpm mode rpm2 mode2 candidate line i
-  for candidate in "$ec_published" "${XDG_RUNTIME_DIR:-}/zsh-system-monitor/fan"; do
+  for candidate in "$ec_published" "${XDG_RUNTIME_DIR:-}/Hasee-HBE6S-Control-Center/fan"; do
     [[ -n $candidate && -r $candidate ]] || continue
     out=$(head -c 128 "$candidate" 2>/dev/null) || continue
     i=0
@@ -499,7 +499,7 @@ ec_fans() { # "rpmA<sep>modeA<sep>rpmB<sep>modeB"
     fi
   done
   # The self-test runs the reader in place, without a service publishing for it.
-  [[ -n ${ZSH_EC_FAN_DIRECT:-} ]] || return 1
+  [[ -n ${HASEE_EC_FAN_DIRECT:-} ]] || return 1
   out=$(timeout 2 "$ec_helper" 2>/dev/null) || return 1
   i=0
   rpmA=""; modeA=""; rpmB=""; modeB=""
@@ -520,7 +520,7 @@ ec_fans() { # "rpmA<sep>modeA<sep>rpmB<sep>modeB"
 # line, "null" for anything the bridge did not report.
 ec_state() {
   local candidate
-  for candidate in "$ec_state_file" "${XDG_RUNTIME_DIR:-}/zsh-system-monitor/state"; do
+  for candidate in "$ec_state_file" "${XDG_RUNTIME_DIR:-}/Hasee-HBE6S-Control-Center/state"; do
     [[ -n $candidate && -r $candidate ]] || continue
     jq -r '[
         (.mode // "null"), (.power // "null"), (.fanfull // "null"), (.aou // "null"),
@@ -693,7 +693,7 @@ mem_probe() {
 # that rate back untouched instead of resampling and rewriting: two polls of the
 # same moment then agree instead of fighting over the file.
 rate_dir() {
-  local dir=${XDG_RUNTIME_DIR:-/tmp/zsh-system-monitor-$(id -u)}
+  local dir=${XDG_RUNTIME_DIR:-/tmp/Hasee-HBE6S-Control-Center-$(id -u)}
   mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$dir"
 }
 
@@ -1284,30 +1284,30 @@ self_test() {
   }
 
   make_fixture "$tmp/ec-both" 170 5 170 5 32     # 1450 RPM on both, EC 0x0A = maximum cooling
-  out=$(ZSH_EC_IO="$tmp/ec-both" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a valid fixture"
+  out=$(HASEE_EC_IO="$tmp/ec-both" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a valid fixture"
   [[ $out == $'1450 max\n1450 max' ]] || fail "the EC reader printed '$out'"
 
   # Two different fans in the two register pairs is the case this machine is in.
   make_fixture "$tmp/ec-two" 170 5 212 3         # 1450 and 980 RPM
-  out=$(ZSH_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a two-fan fixture"
+  out=$(HASEE_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm") || fail "the EC reader failed on a two-fan fixture"
   [[ $out == $'1450 auto\n980 auto' ]] || fail "the two fans read '$out'"
-  probe=$(ZSH_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm" --probe) || fail "--probe failed"
+  probe=$(HASEE_EC_IO="$tmp/ec-two" bash "$dir/ec-fan-rpm" --probe) || fail "--probe failed"
   grep -q 'fan1 (0x75/0x76) = 1450 RPM' <<<"$probe" || fail "--probe printed the wrong fan 1"
   grep -q 'fan2 (0x77/0x78) = 980 RPM' <<<"$probe" || fail "--probe printed the wrong fan 2"
 
   make_fixture "$tmp/ec-stopped" 0 0 0 0
-  out=$(ZSH_EC_IO="$tmp/ec-stopped" bash "$dir/ec-fan-rpm") || fail "a stopped fan should read 0, not fail"
+  out=$(HASEE_EC_IO="$tmp/ec-stopped" bash "$dir/ec-fan-rpm") || fail "a stopped fan should read 0, not fail"
   [[ $out == $'0 auto\n0 auto' ]] || fail "a stopped pair read '$out'"
 
   # A 16-bit overflow on one fan must not poison the other.
   make_fixture "$tmp/ec-bogus" 255 255 212 3
-  out=$(ZSH_EC_IO="$tmp/ec-bogus" bash "$dir/ec-fan-rpm") || fail "a bogus fan reading should not fail the whole read"
+  out=$(HASEE_EC_IO="$tmp/ec-bogus" bash "$dir/ec-fan-rpm") || fail "a bogus fan reading should not fail the whole read"
   [[ $out == $'na auto\n980 auto' ]] || fail "a bogus fan pair read '$out'"
 
   # The publisher the root service runs: one round writes an atomic, readable
   # file with one line per fan.
   make_fixture "$tmp/ec-pub" 170 5 212 3 32
-  ZSH_EC_IO="$tmp/ec-pub" ZSH_EC_PUBLISH_DIR="$tmp/publish" \
+  HASEE_EC_IO="$tmp/ec-pub" HASEE_EC_PUBLISH_DIR="$tmp/publish" \
     bash "$dir/ec-fan-rpm" --publish 0.2 &
   publisher=$!
   published=""
@@ -1321,7 +1321,7 @@ self_test() {
 
   # The widget reads that published file and labels the readings as the EC's.
   printf '1450 max\n980 max\n' > "$tmp/published-two"
-  out=$(ZSH_EC_PUBLISHED="$tmp/published-two" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_PUBLISHED="$tmp/published-two" HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 1450 and .fan.mode == "max" and .fan.label == "ec"' \
     "the first published fan did not reach the payload"
   assert "$out" '.fan2.rpm == 980 and .fan2.mode == "max"' "the second published fan did not reach the payload"
@@ -1329,28 +1329,28 @@ self_test() {
 
   # An older single-line publisher must still work, with no second fan invented.
   printf '1875\n' > "$tmp/published-one"
-  out=$(ZSH_EC_PUBLISHED="$tmp/published-one" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_PUBLISHED="$tmp/published-one" HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 1875 and .fan.mode == null and .fan2 == null' \
     "a single-line publisher should yield one fan with no mode"
 
   # Junk in the published file must not become a fan reading.
   printf 'not a number\n' > "$tmp/published-junk"
-  out=$(ZSH_EC_PUBLISHED="$tmp/published-junk" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_PUBLISHED="$tmp/published-junk" HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan == null and .fan2 == null' "a junk published reading was accepted"
 
   # The direct-run path the tests use when no service is publishing.
   printf '#!/bin/bash\nprintf "1875 auto\\n1200 auto\\n"\n' > "$tmp/ec-reader"
   chmod 755 "$tmp/ec-reader"
-  out=$(ZSH_EC_FAN_DIRECT=1 ZSH_EC_FAN_HELPER="$tmp/ec-reader" \
-    ZSH_EC_PUBLISHED="$tmp/none" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_FAN_DIRECT=1 HASEE_EC_FAN_HELPER="$tmp/ec-reader" \
+    HASEE_EC_PUBLISHED="$tmp/none" HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 1875 and .fan2.rpm == 1200 and .fan.label == "ec"' \
     "the reader's two RPMs did not reach the payload"
 
   make_fixture "$tmp/ec-stopped2" 0 0 0 0
-  printf '#!/bin/bash\nZSH_EC_IO=%s exec %s\n' "$tmp/ec-stopped2" "$dir/ec-fan-rpm" > "$tmp/ec-reader-stopped"
+  printf '#!/bin/bash\nHASEE_EC_IO=%s exec %s\n' "$tmp/ec-stopped2" "$dir/ec-fan-rpm" > "$tmp/ec-reader-stopped"
   chmod 755 "$tmp/ec-reader-stopped"
-  out=$(ZSH_EC_FAN_DIRECT=1 ZSH_EC_FAN_HELPER="$tmp/ec-reader-stopped" \
-    ZSH_EC_PUBLISHED="$tmp/none" ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_FAN_DIRECT=1 HASEE_EC_FAN_HELPER="$tmp/ec-reader-stopped" \
+    HASEE_EC_PUBLISHED="$tmp/none" HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 0' "a stopped EC fan did not reach the payload"
 
   # The bridge's state file is authoritative: it names the fans and carries the
@@ -1359,7 +1359,7 @@ self_test() {
 {"mode":3,"power":3,"fanfull":1,"aou":0,"cpuFan":2301,"gpuFan":2321,
  "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},"ts":1}
 JSON
-  out=$(ZSH_EC_STATE="$tmp/state" ZSH_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_STATE="$tmp/state" HASEE_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 2301 and .fan.role == "cpu"' "the CPU fan did not come from the bridge state"
   assert "$out" '.fan2.rpm == 2321 and .fan2.role == "gpu"' "the GPU fan did not come from the bridge state"
   assert "$out" '.fan.mode == "max"' "the cooling-mode latch did not come from the bridge state"
@@ -1370,11 +1370,11 @@ JSON
 
   # A state file with junk must not invent a fan or a mode.
   printf '{"mode":9,"cpuFan":"x","gpuFan":null}\n' > "$tmp/state-junk"
-  out=$(ZSH_EC_STATE="$tmp/state-junk" ZSH_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_EC_STATE="$tmp/state-junk" HASEE_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan == null and .fan2 == null' "junk bridge state was trusted"
 
   # ec-command: whitelisted names become a request file, anything else is refused.
-  request_dir="$tmp/zsh-system-monitor/cmd"
+  request_dir="$tmp/Hasee-HBE6S-Control-Center/cmd"
   XDG_RUNTIME_DIR="$tmp" bash "$dir/ec-command" mode-2 || fail "ec-command refused a valid name"
   XDG_RUNTIME_DIR="$tmp" bash "$dir/ec-command" oc-on || fail "ec-command refused oc-on"
   [[ -f $request_dir/mode-2 ]] || fail "ec-command did not create the request file"
@@ -1392,8 +1392,8 @@ JSON
   printf '%s\n' 2200000 > "$tmp/cpu0/cpufreq/scaling_cur_freq"
   printf '%s\n' 5400000 > "$tmp/cpu0/cpufreq/cpuinfo_max_freq"
   printf '%s\n' balance_performance > "$tmp/cpu0/cpufreq/energy_performance_preference"
-  out=$(ZSH_RAPL="$tmp/rapl" ZSH_PSTATE="$tmp/pstate" ZSH_CPUDIR="$tmp" \
-    ZSH_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
+  out=$(HASEE_RAPL="$tmp/rapl" HASEE_PSTATE="$tmp/pstate" HASEE_CPUDIR="$tmp" \
+    HASEE_EC_STATE="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.cpu.pl1 == 105 and .cpu.pl2 == 157' "the RAPL limits were not read"
   assert "$out" '.cpu.maxPerfPct == 100 and .cpu.noTurbo == 0' "the HWP knobs were not read"
   assert "$out" '.cpu.freqCur == 2200 and .cpu.freqMax == 5400' "the frequencies were not read"
@@ -1404,11 +1404,11 @@ JSON
   # seconds back and zeroed counters, which every real counter exceeds. The
   # figures must be numbers or null, never strings, and the interface name must
   # leave the probe sanitized.
-  mkdir -p "$tmp/io/zsh-system-monitor"
+  mkdir -p "$tmp/io/Hasee-HBE6S-Control-Center"
   past=$(($(date +%s%N) - 2000000000))
-  printf '%s 0 0\n' "$past" > "$tmp/io/zsh-system-monitor/disk.rate"
-  printf '%s 0 0\n' "$past" > "$tmp/io/zsh-system-monitor/net.rate"
-  out=$(XDG_RUNTIME_DIR="$tmp/io" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" bash "$0") \
+  printf '%s 0 0\n' "$past" > "$tmp/io/Hasee-HBE6S-Control-Center/disk.rate"
+  printf '%s 0 0\n' "$past" > "$tmp/io/Hasee-HBE6S-Control-Center/net.rate"
+  out=$(XDG_RUNTIME_DIR="$tmp/io" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" bash "$0") \
     || fail "the run with an injected disk/net sample exited non-zero"
   assert "$out" '.disk != null and (.disk | type) == "object"' "the disk block is missing"
   assert "$out" '.disk.readMb != null and (.disk.readMb | type) == "number"' \
@@ -1435,7 +1435,7 @@ JSON
 
   # With no cached sample the collectors take their own 250 ms sample; the
   # shapes must be the same there, a number or null, never a string.
-  out=$(XDG_RUNTIME_DIR="$tmp/cold" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" bash "$0") \
+  out=$(XDG_RUNTIME_DIR="$tmp/cold" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" bash "$0") \
     || fail "the cold-cache run exited non-zero"
   assert "$out" '(.disk.readMb == null or (.disk.readMb | type) == "number") and
                  (.disk.writeMb == null or (.disk.writeMb | type) == "number") and
@@ -1446,7 +1446,7 @@ JSON
 
   # Two polls in a row: the second reads the counters the first stored.
   out=$(XDG_RUNTIME_DIR="$tmp" bash "$0")
-  [[ -f $tmp/zsh.system-monitor-$(id -u)/cpu.stat ]] || fail "cpu state file was not written"
+  [[ -f $tmp/Hasee-HBE6S-Control-Center-$(id -u)/cpu.stat ]] || fail "cpu state file was not written"
   assert "$out" '.cpu.usage != null and .cpu.usage >= 0 and .cpu.usage <= 100' \
     "the stored counters did not produce a usage figure"
 
@@ -1561,7 +1561,7 @@ MEM
     SYSSTAT_MOUNTS="$tmp/df.txt" SYSSTAT_PROC_MOUNTS="$tmp/mounts.txt" \
     SYSSTAT_MEMINFO="$tmp/meminfo" SYSSTAT_PROC_ROOT="$tmp/procx" \
     SYSSTAT_CLK_TCK=100 SYSSTAT_NOW_NS="$page_now" \
-    XDG_RUNTIME_DIR="$tmp/pages" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    XDG_RUNTIME_DIR="$tmp/pages" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
     bash "$0") || fail "the fixture run exited non-zero"
   assert "$out" '(.disk | type) == "object" and (.disk.drives | length) == 3' \
     "the drive list did not hold the three whole drives"
@@ -1647,12 +1647,12 @@ MEM
   } > "$tmp/race/disk.rate"
   first_rate=$(SYSSTAT_DISKSTATS="$tmp/diskstats" SYSSTAT_SYSBLOCK="$tmp/sysblock" \
     SYSSTAT_NOW_NS="$race_now" \
-    XDG_RUNTIME_DIR="$tmp/race" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    XDG_RUNTIME_DIR="$tmp/race" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
     bash "$0" | jq -r '.disk.readMb')
   before=$(cat "$tmp/race/disk.rate")
   second_rate=$(SYSSTAT_DISKSTATS="$tmp/diskstats" SYSSTAT_SYSBLOCK="$tmp/sysblock" \
     SYSSTAT_NOW_NS="$race_now" \
-    XDG_RUNTIME_DIR="$tmp/race" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    XDG_RUNTIME_DIR="$tmp/race" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
     bash "$0" | jq -r '.disk.readMb')
   after=$(cat "$tmp/race/disk.rate")
   [[ $first_rate == 513.0 ]] || fail "the first of two close polls computed $first_rate, not 513.0"
@@ -1663,11 +1663,11 @@ MEM
   mkdir -p "$tmp/race-net"
   printf '%s 0 0\n' "$race_past" > "$tmp/race-net/net.rate"
   first_rate=$(SYSSTAT_NOW_NS="$race_now" \
-    XDG_RUNTIME_DIR="$tmp/race-net" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    XDG_RUNTIME_DIR="$tmp/race-net" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
     bash "$0" | jq -r '.net.rxKb')
   before=$(cat "$tmp/race-net/net.rate")
   second_rate=$(SYSSTAT_NOW_NS="$race_now" \
-    XDG_RUNTIME_DIR="$tmp/race-net" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    XDG_RUNTIME_DIR="$tmp/race-net" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
     bash "$0" | jq -r '.net.rxKb')
   after=$(cat "$tmp/race-net/net.rate")
   [[ $first_rate == "$second_rate" ]] \

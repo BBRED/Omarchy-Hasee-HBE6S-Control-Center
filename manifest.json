@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "id": "zsh.system-monitor",
-  "name": "System Monitor",
-  "version": "2.7.0",
+  "id": "Hasee-HBE6S-Control-Center",
+  "name": "Hasee HBE6S Control Center",
+  "version": "2.8.0",
   "author": "zsh",
   "license": "MIT",
   "description": "CPU/GPU/fan/battery in the bar and panel, plus the vendor control center: thermal modes, fan full speed, GPU overclock, RGB lighting, display modes and switches.",
@@ -13,7 +13,7 @@
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "System Monitor",
+    "displayName": "Hasee HBE6S Control Center",
     "description": "CPU and GPU usage and temperature at a glance. Click for fan speed, video memory, power draw, load, and memory.",
     "category": "System",
     "aliases": [
