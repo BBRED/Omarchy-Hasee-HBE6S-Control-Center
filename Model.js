@@ -69,6 +69,8 @@ function readMounts(mounts) {
     out.push({
       mount: mount,
       device: plain(m.device).slice(0, 96),
+      // The whole drive the filesystem lives on, so a page can name the disk.
+      drive: plain(m.drive).slice(0, 32),
       fstype: plain(m.fstype).slice(0, 24),
       usage: num(m.usage, 0, 100),
       usedGb: num(m.usedGb, 0, 1e6),
@@ -336,10 +338,26 @@ function parseStats(raw) {
 
   var net = data.net
   if (net && typeof net === "object") {
+    var ifaces = []
+    if (Array.isArray(net.interfaces)) {
+      var ifaceCount = Math.min(net.interfaces.length, 6)
+      for (var n = 0; n < ifaceCount; n++) {
+        var it = net.interfaces[n]
+        if (!it || typeof it !== "object") continue
+        var itName = plain(it.name).slice(0, 24)
+        if (itName === "") continue
+        ifaces.push({
+          name: itName,
+          rxKb: num(it.rxKb, 0, 1e9),
+          txKb: num(it.txKb, 0, 1e9)
+        })
+      }
+    }
     out.net = {
       rxKb: num(net.rxKb, 0, 1e9),
       txKb: num(net.txKb, 0, 1e9),
-      iface: plain(net.iface).slice(0, 24)
+      iface: plain(net.iface).slice(0, 24),
+      interfaces: ifaces
     }
   }
 

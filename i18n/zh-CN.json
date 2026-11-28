@@ -148,5 +148,8 @@
   "panel.perCoreMax": "最高 %1%",
   "values.mb": "%1 MB",
   "values.loadSeries": "1 分钟 %1 · 5 分钟 %2 · 15 分钟 %3",
-  "values.freqMax": "最高 %1 MHz"
+  "values.freqMax": "最高 %1 MHz",
+  "values.usedGb": "已用 %1 GB",
+  "io.read": "读取",
+  "io.write": "写入"
 }

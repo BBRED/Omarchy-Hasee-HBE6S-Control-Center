@@ -36,12 +36,12 @@ GPU fan                             980 转/分 · auto
 
 | Tab | Page |
 |---|---|
-| 概览 / Overview | CPU, GPU, memory and root-filesystem meters, one line per physical drive (`nvme0n1 · 932 GB   0.0 MB/s / 0.0 MB/s`), network down/up, battery state, and the fan rows with the fan-reader button |
+| 概览 / Overview | bars for CPU, GPU, memory, and one block per physical drive (name · size, usage bar with the used amount, plus its own read and write bars); one row per network source with that interface's own traffic; battery state; and the fan rows with the fan-reader button |
 | 处理器 / CPU | charts first: a per-core bar chart (one bar per logical CPU, 0–100 %, no caption) and a load-average line chart (1 / 5 / 15 min over the last 60 polls); below them bars for usage, temperature and frequency (clock against its maximum), then threads, package power, power limits and turbo state |
 | 显卡 / GPU | the card's name, usage, temperature, VRAM and power draw |
 | 内存 / Memory | memory usage meter, plus available, cached and swap |
 | 磁盘 / Disk | root filesystem meter, aggregate read / write, one row per physical drive (its own read / write rate and size), and one row per real filesystem (mount point, usage, used / total) |
-| 网络 / Network | download / upload throughput and the busiest interface |
+| 网络 / Network | one row per interface that is up (Wi-Fi, ethernet, Bluetooth tethering, VPN), each with its own download / upload rate from `net.interfaces` |
 | 进程 / Processes | the top twelve processes by instantaneous CPU (kernel threads excluded — they have no argv and cannot be signalled), each row with name, CPU %, resident memory in MB, PID and an 结束 / End button that runs `proc-kill` |
 | 键盘 / Keyboard | keyboard lighting: zone (keyboard, logo, left side, right side), eight effects, three brightness steps, six colours plus off, the Win-key-lock and keyboard-light-always-on switches, a blocked-controller notice, and a button to read the zones back |
 | 电源 / Power | battery charge, state, discharge rate, health, cycles |

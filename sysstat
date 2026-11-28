@@ -985,11 +985,14 @@ disk_json() {
 }
 
 # --------------------------------------------------------------------- network
-net_counters() { # "rx<sep>tx<sep>busiestInterface"
+# One line per interface that carries traffic: "name<sep>rxBytes<sep>txBytes".
+# Local bridges and the loopback are left out -- they repeat traffic the uplink
+# already counted. Wi-Fi, ethernet, Bluetooth tethering and VPN links stay in.
+net_dev_lines() {
   awk -F: -v sep="$sep" '
     NR > 2 {
       name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name)
-      if (name ~ /^(lo|docker.*|br-.*|veth.*|tun.*|tap.*|virbr.*|wg.*)$/) next
+      if (name ~ /^(lo|docker.*|br-.*|veth.*|tap.*|virbr.*)$/) next
       n = split($2, f, /[ \t]+/)
       vals = 0; rx = 0; tx = 0
       for (i = 1; i <= n; i++) {
@@ -999,12 +1002,70 @@ net_counters() { # "rx<sep>tx<sep>busiestInterface"
         else if (vals == 9) tx = f[i]
       }
       if (!vals) next
-      rx += 0; tx += 0
-      total_rx += rx; total_tx += tx
-      if (rx + tx > best) { best = rx + tx; busiest = name }
+      printf "%s%s%d%s%d\n", name, sep, rx + 0, sep, tx + 0
     }
+  ' "${SYSSTAT_NET_DEV:-/proc/net/dev}" 2>/dev/null
+}
+
+net_counters() { # "rx<sep>tx<sep>busiestInterface"
+  awk -F "$sep" -v sep="$sep" '
+    { rx = $2 + 0; tx = $3 + 0; total_rx += rx; total_tx += tx
+      if (rx + tx > best) { best = rx + tx; busiest = $1 } }
     END { printf "%d%s%d%s%s", total_rx + 0, sep, total_tx + 0, sep, busiest }
-  ' /proc/net/dev 2>/dev/null
+  ' <<<"$(net_dev_lines)"
+}
+
+# Per-interface rates for the interfaces that are up, busiest first. The
+# previous counters live in a per-uid cache, so a poll costs no extra sample;
+# a cold cache reports null for one round.
+net_interfaces_json() { # [{"name":..,"rxKb":..,"txKb":..}, ...]
+  local dir cache prev cur now out name rx tx up rows="" count=0
+  local net=${SYSSTAT_NET_DIR:-/sys/class/net}
+  dir=$(rate_dir) || { printf '[]'; return 0; }
+  cache=$dir/net.ifaces
+  prev=$cache
+  [[ -r $prev ]] || prev=/dev/null
+  now=$(stamp_now)
+  cur=$(mktemp "$dir/net-ifaces.XXXXXX" 2>/dev/null) || { printf '[]'; return 0; }
+  {
+    printf 't %s\n' "$now"
+    while IFS=$sep read -r name rx tx; do
+      [[ -n $name ]] || continue
+      [[ -r $net/$name/operstate ]] || continue
+      up=$(<"$net/$name/operstate")
+      [[ $up == up ]] || continue
+      printf '%s %s %s\n' "$name" "$rx" "$tx"
+    done <<<"$(net_dev_lines)"
+  } > "$cur"
+  out=$(awk -v sep="$sep" -v now="$now" -v prevfile="$prev" -v curfile="$cur" '
+    FILENAME == prevfile {
+      if ($1 == "t") { pt = $2 + 0; next }
+      prx[$1] = $2 + 0; ptx[$1] = $3 + 0
+      next
+    }
+    FILENAME == curfile {
+      if ($1 == "t") next
+      name = $1; rx = $2 + 0; tx = $3 + 0
+      rr = "null"; tt = "null"
+      dt = (now - pt) / 1e9
+      if (pt > 0 && (name in prx) && dt > 0.1) {
+        d = rx - prx[name]; if (d < 0) d = 0
+        rr = sprintf("%.1f", d / dt / 1024)
+        d = tx - ptx[name]; if (d < 0) d = 0
+        tt = sprintf("%.1f", d / dt / 1024)
+      }
+      printf "%s%s%s%s%s\n", name, sep, rr, sep, tt
+    }
+  ' "$prev" "$cur")
+  mv -f "$cur" "$cache" 2>/dev/null || rm -f "$cur"
+  while IFS=$sep read -r name rx tx; do
+    [[ -n $name ]] || continue
+    (( count < 6 )) || break
+    rows=$rows${rows:+,}$(printf '{"name":"%s","rxKb":%s,"txKb":%s}' \
+      "$(json_str "$(plain "$name")")" "$(json_num "$rx")" "$(json_num "$tx")")
+    count=$(( count + 1 ))
+  done <<<"$(printf '%s\n' "$out" | LC_ALL=C sort -t "$sep" -k2,2gr -k3,3gr)"
+  printf '[%s]' "$rows"
 }
 
 net_json() {
@@ -1022,8 +1083,9 @@ net_json() {
     IFS=$sep read -r rk tk <<<"$rates"
   fi
   iface=$(printf '%s' "${iface:-}" | tr -cd 'A-Za-z0-9_.:-' | cut -c1-24)
-  printf '{"rxKb":%s,"txKb":%s,"iface":"%s"}' \
-    "$(json_num "${rk:-}")" "$(json_num "${tk:-}")" "$(plain "$iface")"
+  printf '{"rxKb":%s,"txKb":%s,"iface":"%s","interfaces":%s}' \
+    "$(json_num "${rk:-}")" "$(json_num "${tk:-}")" "$(plain "$iface")" \
+    "$(net_interfaces_json)"
 }
 
 # -------------------------------------------------------------------- procs

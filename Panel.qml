@@ -75,6 +75,10 @@ Panel {
   // The load average of the last 60 polls: [1 min, 5 min, 15 min] per sample,
   // which is what the load chart draws.
   property var loadHistory: []
+  // The busiest read or write seen on any drive so far, which is the scale the
+  // per-drive I/O bars use; it starts at 100 MB/s so light traffic is still
+  // visible and grows to whatever the machine actually does.
+  property real ioPeak: 100
   // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
   readonly property var perCore: root.cpu && Array.isArray(root.cpu.perCore) ? root.cpu.perCore : []
   readonly property int perCorePeak: {
@@ -227,6 +231,19 @@ Panel {
     var parts = []
     for (var i = 0; i < load.length; i++) parts.push(numbered(load[i], 2))
     return parts.join("  ")
+  }
+
+  // The filesystem row that lives on a drive: the largest one when the same
+  // disk carries several (/ and /boot), so a drive can be named after itself.
+  function mountForDrive(name) {
+    var mounts = root.disk && root.disk.mounts ? root.disk.mounts : []
+    var best = null
+    for (var i = 0; i < mounts.length; i++) {
+      var mount = mounts[i]
+      if (!mount || mount.drive !== name) continue
+      if (best === null || (mount.totalGb || 0) > (best.totalGb || 0)) best = mount
+    }
+    return best
   }
 
   function vramText() {
@@ -548,6 +565,17 @@ Panel {
         while (history.length > 60) history.shift()
         root.loadHistory = history
       }
+      var peak = root.ioPeak
+      var drives = parsed && parsed.disk ? parsed.disk.drives : null
+      if (Array.isArray(drives)) {
+        for (var d = 0; d < drives.length; d++) {
+          var drive = drives[d]
+          if (!drive) continue
+          if (typeof drive.readMb === "number" && drive.readMb > peak) peak = drive.readMb
+          if (typeof drive.writeMb === "number" && drive.writeMb > peak) peak = drive.writeMb
+        }
+      }
+      if (peak !== root.ioPeak) root.ioPeak = peak
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
@@ -887,15 +915,64 @@ Panel {
           Repeater {
             model: root.disk && root.disk.drives ? root.disk.drives : []
 
+            Column {
+              id: driveBlock
+              required property var modelData
+              width: parent.width
+              spacing: Style.space(6)
+
+              readonly property var mount: root.mountForDrive(modelData.name)
+
+              Meter {
+                visible: driveBlock.mount !== null
+                label: modelData.name
+                  + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
+                value: driveBlock.mount ? root.percent(driveBlock.mount.usage) : ""
+                split: driveBlock.mount && driveBlock.mount.usedGb !== null
+                  ? strings.t("values.usedGb").arg(numbered(driveBlock.mount.usedGb, 1))
+                  : ""
+                fraction: fill(driveBlock.mount ? driveBlock.mount.usage : null, 100)
+              }
+
+              Row {
+                id: driveIo
+                width: parent.width
+                spacing: Style.space(8)
+
+                Meter {
+                  width: (driveIo.width - driveIo.spacing) / 2
+                  label: strings.t("io.read")
+                  value: root.rateMb(modelData.readMb)
+                  fraction: Math.min(1, (modelData.readMb || 0) / Math.max(1, root.ioPeak))
+                }
+
+                Meter {
+                  width: (driveIo.width - driveIo.spacing) / 2
+                  label: strings.t("io.write")
+                  value: root.rateMb(modelData.writeMb)
+                  fraction: Math.min(1, (modelData.writeMb || 0) / Math.max(1, root.ioPeak))
+                }
+              }
+            }
+          }
+
+          // One row per network source (Wi-Fi, ethernet, Bluetooth tethering,
+          // VPN), each with its own traffic; falls back to the totals when the
+          // interface list is missing.
+          Repeater {
+            model: root.net && root.net.interfaces ? root.net.interfaces : []
+
             StatRow {
               required property var modelData
               label: modelData.name
-                + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
-              value: root.rateMb(modelData.readMb) + " / " + root.rateMb(modelData.writeMb)
+              value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
+                + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
+                + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
             }
           }
 
           StatRow {
+            visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
             label: strings.t("net.down") + " / " + strings.t("net.up")
             value: root.rateKb(root.net ? root.net.rxKb : null) + " / "
               + root.rateKb(root.net ? root.net.txKb : null)
@@ -1491,20 +1568,29 @@ Panel {
             fontFamily: root.fontFamily
           }
 
+          // Every source that is up, each with its own rates.
+          Repeater {
+            model: root.net && root.net.interfaces ? root.net.interfaces : []
+
+            StatRow {
+              required property var modelData
+              label: modelData.name
+              value: (modelData.rxKb !== null ? "\u2193 " + root.rateKb(modelData.rxKb) : "")
+                + (modelData.rxKb !== null && modelData.txKb !== null ? "   " : "")
+                + (modelData.txKb !== null ? "\u2191 " + root.rateKb(modelData.txKb) : "")
+            }
+          }
+
           StatRow {
+            visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
             label: strings.t("net.down")
             value: root.rateKb(root.net ? root.net.rxKb : null)
           }
 
           StatRow {
+            visible: !root.net || !root.net.interfaces || root.net.interfaces.length === 0
             label: strings.t("net.up")
             value: root.rateKb(root.net ? root.net.txKb : null)
-          }
-
-          StatRow {
-            visible: !!(root.net && root.net.iface)
-            label: strings.t("net.iface")
-            value: root.net && root.net.iface ? root.net.iface : ""
           }
         }
 
