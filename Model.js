@@ -80,10 +80,13 @@ function readLighting(lighting) {
       })
     }
   }
+  var blocked = typeof lighting.blocked === "string" ? plain(lighting.blocked).slice(0, 64) : ""
   return {
     zones: zones,
     winlock: lighting.winlock === 1 ? 1 : (lighting.winlock === 0 ? 0 : null),
-    kbdled: lighting.kbdled === 1 ? 1 : (lighting.kbdled === 0 ? 0 : null)
+    kbdled: lighting.kbdled === 1 ? 1 : (lighting.kbdled === 0 ? 0 : null),
+    blocked: blocked,
+    disabled: lighting.disabled === true
   }
 }
 
@@ -203,6 +206,26 @@ function parseStats(raw) {
         usedGb: num(memory.usedGb, 0, 1e6),
         totalGb: num(memory.totalGb, 0, 1e6)
       }
+    }
+  }
+
+  var disk = data.disk
+  if (disk && typeof disk === "object") {
+    out.disk = {
+      readMb: num(disk.readMb, 0, 1e7),
+      writeMb: num(disk.writeMb, 0, 1e7),
+      usage: num(disk.usage, 0, 100),
+      usedGb: num(disk.usedGb, 0, 1e6),
+      totalGb: num(disk.totalGb, 0, 1e6)
+    }
+  }
+
+  var net = data.net
+  if (net && typeof net === "object") {
+    out.net = {
+      rxKb: num(net.rxKb, 0, 1e9),
+      txKb: num(net.txKb, 0, 1e9),
+      iface: plain(net.iface).slice(0, 24)
     }
   }
 

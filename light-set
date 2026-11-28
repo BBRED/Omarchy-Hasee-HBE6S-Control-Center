@@ -1,0 +1,73 @@
+#!/bin/bash
+
+# Set one lighting zone (or all of them) through the EC bridge.
+#
+#   light-set <zone|all> <effect> <brightness> <r> <g> <b> [speed]
+#   light-set off <zone|all>
+#
+# effects: 0 常亮, 1 钟摆, 2 清风, 3 海浪, 4 呼吸, 5 跃动, 6 彩虹, 7 流光
+# zones:   0 键盘, 1 Logo, 2 左侧, 3 右侧
+#
+# The bridge re-validates every field; this only keeps the request well-formed
+# and gives the shell an error message instead of a silent no-op.
+
+set -euo pipefail
+
+usage() {
+  echo "usage: light-set <zone|all> <effect 0-7> <brightness 0-255> <r> <g> <b> [speed 0-15]" >&2
+  echo "       light-set off <zone|all>" >&2
+  exit 2
+}
+
+int_in() { [[ ${1:-} =~ ^[0-9]+$ ]] && (( $1 >= $2 && $1 <= $3 )); }
+
+# "light-set off <zone|all>" puts "off" first; the other form puts the zone
+# first. Normalise both into $zone and $action.
+if [[ ${1:-} == off ]]; then
+  action=off
+  zone=${2:-}
+else
+  action=set
+  zone=${1:-}
+fi
+case $zone in
+  all | 0 | 1 | 2 | 3) ;;
+  *) usage ;;
+esac
+
+dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zsh-system-monitor/cmd
+mkdir -p "$dir" 2>/dev/null || {
+  echo "light-set: cannot create $dir" >&2
+  exit 1
+}
+
+if [[ $action == off ]]; then
+  json='{"on":false'
+  [[ $zone == all ]] && json+=',"all":true' || json+=",\"zone\":$zone"
+  json+='}'
+else
+  effect=${2:-}
+  brightness=${3:-}
+  r=${4:-}
+  g=${5:-}
+  b=${6:-}
+  speed=${7:-3}
+  int_in "$effect" 0 7 || usage
+  int_in "$brightness" 0 255 || usage
+  int_in "$r" 0 255 || usage
+  int_in "$g" 0 255 || usage
+  int_in "$b" 0 255 || usage
+  int_in "$speed" 0 15 || usage
+  if [[ $zone == all ]]; then
+    json="{\"all\":true,\"on\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
+  else
+    json="{\"zone\":$zone,\"on\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
+  fi
+fi
+
+tmp=$dir/.light.$$.$RANDOM
+printf '%s\n' "$json" > "$tmp" || exit 1
+if ! mv -f -- "$tmp" "$dir/light.json"; then
+  rm -f -- "$tmp"
+  exit 1
+fi

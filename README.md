@@ -2,7 +2,13 @@
 
 An Omarchy shell bar widget for the machine itself: CPU and GPU usage and
 temperature in the bar, and the rest of the picture — fan speed, video memory,
-power draw, load average, memory — in the panel behind it.
+power draw, load average, memory, disk I/O, network throughput, the vendor
+control center and keyboard lighting — in the panel behind it.
+
+The panel is paged into eight tabs — 处理器 / 显卡 / 内存 / 磁盘 / 网络 / 键盘 /
+电源 / 控制 (CPU / GPU / Memory / Disk / Network / Keyboard / Power / Control in
+English) — two rows of four, so one page fits a laptop screen instead of one
+long scroll.
 
 ```
 CPU 12% 61°   GPU 45% 49°      ← the bar
@@ -11,7 +17,10 @@ CPU 12% 61°   GPU 45% 49°      ← the bar
 ```
 System status                                           12%   ← click the bar
 ───────────────────────────────────────────────────────────────
-Processor
+处理器  显卡  内存  磁盘
+网络    键盘  电源  控制
+───────────────────────────────────────────────────────────────
+处理器
 Usage                                    12%              ▓▓▓░░░░░░
 Temperature                              61 °C            ▓▓▓▓▓▓░░░
 Load average                          1.50  1.20  1.00
@@ -26,18 +35,31 @@ Power draw                              7.5 W
 Fan
 Fan 1                              1450 rpm · auto
 Fan 2                               980 rpm · auto
-───────────────────────────────────────────────────────────────
-Memory
-Usage                                    68%              ▓▓▓▓▓▓░░░
 ```
+
+| Tab | Page |
+|---|---|
+| 处理器 / CPU | CPU usage, temperature, load, threads, package power, frequency, power limits and turbo state; the fan rows |
+| 显卡 / GPU | the card's name, usage, temperature, VRAM and power draw |
+| 内存 / Memory | memory usage, and used / total GB when the kernel reports them |
+| 磁盘 / Disk | root filesystem usage (percent, used / total GB) and read / write throughput |
+| 网络 / Network | download / upload throughput and the busiest interface |
+| 键盘 / Keyboard | keyboard lighting: zone (keyboard, logo, left side, right side), eight effects, three brightness steps, six colours plus off, the Win-key-lock and keyboard-light-always-on switches, a blocked-controller notice, and a button to read the zones back |
+| 电源 / Power | battery charge, state, discharge rate, health, cycles |
+| 控制 / Control | thermal modes, fan full speed, charge-while-off (AOU), GPU overclock, power source; display modes and screen off |
 
 ## Using it
 
-- Left click opens the panel. Right click refreshes now. `r` refreshes from the
-  keyboard, Escape closes, Tab moves to the next panel in the same bar section.
-- The card is 430 px wide and as tall as the screen allows; when the content is
-  taller than that (short laptop panels), it scrolls — mouse wheel, `j` / `k`,
-  or the arrow keys — and a small ↕ appears in the corner while it can.
+- Left click opens the panel; click a tab to page it. Opening the panel, or the
+  keyboard tab, also asks the bridge to read the current lighting zones — every
+  read there is a report to the keyboard controller, so it is never polled in
+  the background.
+- Right click refreshes now. `r` refreshes from the keyboard, Escape closes, Tab
+  moves to the next panel in the same bar section.
+- The card is 430 px wide and as tall as the screen allows; when the content of
+  a page is taller than that (short laptop panels), it scrolls — mouse wheel,
+  `j` / `k`, or the arrow keys — and a small ↕ appears in the corner while it
+  can.
 - `omarchy-shell zsh.system-monitor toggle` opens it from a keybinding.
 - Bars on other monitors follow a refresh; only the panel refreshes faster
   (twice the interval) because that is the only time someone is reading it.
@@ -72,9 +94,24 @@ bar poll is slower than the panel's.
 | Fan | the fastest `fan*_input` in `/sys/class/hwmon`, else the ThinkPad ACPI fan, else both embedded-controller fans (below) |
 | Memory | `/proc/meminfo` |
 | Load | `/proc/loadavg` |
+| Disk | `/proc/diskstats` sector counters for whole drives (`nvme*n*`, `sd*`, `vd*`, `mmcblk*`) over the poll interval, plus `df -P -BM /` for the root filesystem's use percentage and sizes |
+| Network | `/proc/net/dev` byte counters summed over non-virtual interfaces, over the poll interval; the busiest one is reported as the interface |
 
 A figure the machine cannot report is `null`, and the widget omits that row, so
-`nvidia-smi` answering `N/A` for fan speed never becomes a number.
+`nvidia-smi` answering `N/A` for fan speed never becomes a number. That holds
+for the two newer top-level objects too — each field is nullable on its own:
+
+```json
+"disk": { "readMb": 1.8, "writeMb": 0.4, "usage": 41, "usedGb": 188.4, "totalGb": 476.9 },
+"net":  { "rxKb": 312.5, "txKb": 44.0, "iface": "wlan0" }
+```
+
+Disk and network rates are deltas against the previous poll, whose counters live
+in `$XDG_RUNTIME_DIR/zsh.system-monitor/disk.rate` and `net.rate`; a cold or stale
+cache costs one extra 250 ms sample instead of a missing row. `disk.usage` is the
+root filesystem, and `net.iface` is empty when no physical interface carried
+traffic. Read/write are MB/s, and the panel prints network rates in KB/s, or in
+MB/s once the figure passes 1024 KB/s.
 
 ## EC bridge: fan speeds and the vendor control center
 
@@ -108,16 +145,19 @@ sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader
 
 | Path | Mode | Purpose |
 |---|---|---|
-| `/usr/local/libexec/zsh-system-monitor/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of nine actions |
+| `/usr/local/libexec/zsh-system-monitor/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of sixteen actions, plus validated lighting requests |
 | `/etc/systemd/system/zsh-system-monitor-fan.service` | root 0644 | runs it, restarts if it dies |
-| `/run/zsh-system-monitor/state` | 0644 | the JSON the widget reads (fan, mode, power, switches, GPU offsets, lighting zones) |
-| /run/user/\*/zsh-system-monitor/cmd | user 0700 | inbox: an action is a **file name** (`mode-2`, `fanfull-on`, …) |
+| `/run/zsh-system-monitor/state` | 0644 | the JSON the widget reads (fan, mode, power, switches, GPU offsets, lighting zones, `blocked` / `disabled`) |
+| /run/user/\*/zsh-system-monitor/cmd | user 0700 | inbox: most actions are a **file name** (`mode-2`, `fanfull-on`, …); lighting values arrive as `light.json` |
 
 Design notes:
 
 - **No sudoers rule, no password at click time.** Actions travel as file names
   from a user-owned inbox into a fixed lookup table — no content is parsed, no
-  shell is involved, so the root daemon can only ever do those nine things.
+  shell is involved, so the root daemon can only ever do those sixteen things.
+  Lighting is the one content-carrying request: `light.json` is validated field
+  by field and range by range before any value reaches the controller, and a
+  request outside those ranges is dropped.
 - The daemon verifies a mode change by reading it back, the way the vendor app
   does, and keeps publishing the last good state if the EC is momentarily busy.
 - `EC 0x0A` bit 5 is the fan-full-speed latch (`0x20` = maximum cooling); the
@@ -138,29 +178,61 @@ Design notes:
 | Battery status | ✅ charge, state, discharge rate, health (full ÷ design), cycles |
 | Display modes 标准 / 护眼 / 夜间 | ✅ colour temperature through Omarchy's night light (6500 / 5000 / 3500 K) |
 | One-key screen off | ✅ `hyprctl dispatch dpms off` |
-| Keyboard / logo / side RGB, effects, brightness, colours, on/off | ❌ **removed** — see below |
-| Windows-key lock, keyboard light always on | ❌ **removed** — same HID path |
+| Keyboard / logo / side RGB, effects, brightness, colours, on/off | ✅ keyboard tab — four zones, eight effects, three brightness steps, colours; only `03 C0` / `03 E0` on the wire |
+| Windows-key lock, keyboard light always on | ✅ keyboard tab toggles — one `07 C0` / `08 C0` report each, remembered because there is no read command |
 
-### Why the lighting path was removed
+### Keyboard lighting: restored, behind hard rails
 
 The vendor's lighting protocol lives on the keyboard controller's vendor HID
-collection (`mcucontrol.dll` imports `HID.DLL`, not the port driver). On this
-machine, writing to it does two things I could not make safe:
+collection (`mcucontrol.dll` imports `HID.DLL`, not the port driver), not on the
+EC mailbox. The bridge discovers it from sysfs (VID `1A2C`, PID `1512`, vendor
+usage page `0xFF00`, a 64-byte output report with report ID 0), so discovery
+does no device I/O and the first report is the first write.
 
-- The interrupt-out endpoint stalls (`ETIMEDOUT`), and further writes fail.
-- The device then drops off the USB bus (`error -71`, "device not accepting
-  address"), and only a full power cycle brings it back.
+Only four reports exist in the code, and nothing else can be sent:
 
-Both happened while bringing the feature up, so the HID lighting path is not
-shipped: no lighting state is published, the bridge never opens that
-interface, and there is no lighting section in the panel. Everything that
-lives on the EC mailbox (thermal modes, fan speed and full-speed, AOU, power
-source, temperatures) and the NVML/NVIDIA-side and Wayland-native features
-stay.
+| Report | Meaning |
+|---|---|
+| `03 C0` | set one zone's effect, brightness, speed, orientation and colour |
+| `03 E0` | read one zone back (the reply the panel renders) |
+| `07 C0` | Windows-key lock on / off — one report, remembered, no read command |
+| `08 C0` | keyboard-light-always-on timeout (vendor value `0` = always, `30` = default) — one report, remembered |
 
-If you want to experiment with the protocol yourself, the report layouts are
-in the decompiled sources (`ECManager.cs`, and the `mcucontrol.dll`
-disassembly), but treat them as read-only material on this hardware.
+The rails around them:
+
+- One report at a time, at least **0.4 s** apart, and never retried.
+- Zones are read only on demand — when the panel opens, when the keyboard tab is
+  clicked, when the read button is pressed, and once right after a set — never on
+  a timer. Every read is also a report.
+- The first `OSError`, missing device, or missing reply **latches the interface
+  for the life of the process**. The bridge stops writing for good and publishes
+  `lighting.blocked` (a short reason string, `null` when healthy) next to
+  `lighting.disabled` (bool). The panel shows that reason in red instead of
+  pretending a click worked; restarting the bridge service clears the latch and
+  tries once more.
+- `/run/zsh-system-monitor/lighting-off` is a hard kill switch: while that marker
+  file exists the bridge refuses every lighting request and publishes
+  `"disabled": true`. `sudo touch /run/zsh-system-monitor/lighting-off` to set
+  it, `sudo rm` to take it away; everything outside lighting keeps working.
+
+Two reports from the vendor app were deliberately **retired**: neither exists
+in the code and neither has a command name (the self-test asserts the power word
+is gone, along with the controller reset, and that the remaining reports are
+paced):
+
+- **`01 C0`, the 16-bit power word.** It never changed anything on this
+  firmware. On/off is done by writing brightness 0 (or a usable brightness) to
+  each zone's remembered effect slot through `03 C0`, which is the one path
+  measured to actually turn the strips dark.
+- **`0B C0`, the four-area keyboard parameters.** Sending it twice wedged the
+  controller's interrupt-out endpoint hard enough (`ETIMEDOUT`, then the device
+  dropped off the USB bus with `error -71`) that only a cold power cycle brought
+  it back. It is not sent, and there is no four-area UI.
+
+So the worst case is now bounded: a paced, single, whitelisted report; if it
+fails the bridge latches and says so in the panel, rather than hammering the
+controller. The report layouts remain in the decompiled sources
+(`ECManager.cs`, and the `mcucontrol.dll` disassembly) as read-only material.
 
 ### What the three thermal modes actually do
 
@@ -206,7 +278,8 @@ than as a huge number.
 |---|---|
 | MUX switch (独显直连 / 集显模式) | `SysInfo.dll` writes BIOS NVRAM through the vendor driver. Omarchy already switches MUX through `supergfxctl` on firmware that supports it. |
 | SAGV, LCD 24/18-bit, S0ix | BIOS NVRAM settings, same reason — writing unknown UEFI variables is how a laptop stops booting. |
-| Four-area per-key effects (`SetKbdFourAreas`) | implemented in the protocol table above but not given a UI; the per-zone editor covers the same ground with far less surface |
+| Four-area per-key effects (`SetKbdFourAreas`) | the `0B C0` report that carries them is retired (see above), so it is neither sent nor given a UI; the per-zone editor covers the same ground with far less surface |
+| The `01 C0` lighting power word | retired — it never changed anything on this firmware; brightness through `03 C0` is the working path |
 
 Until the bridge is installed, the panel says the tachometer lives in the EC and
 offers the installer, instead of claiming the machine has no fan sensor. The
@@ -214,25 +287,47 @@ fan section and the control-center section both carry the install / remove
 button, and the same actions are available over IPC:
 
 ```bash
-omarchy-shell zsh.system-monitor installReader      # install / remove the bridge
+omarchy-shell zsh.system-monitor installReader       # install the bridge
+omarchy-shell zsh.system-monitor uninstallReader     # remove it
 omarchy-shell zsh.system-monitor setMode 2           # 1 office, 2 gaming, 3 turbo
 omarchy-shell zsh.system-monitor fanFull true
-omarchy-shell zsh.system-monitor aou true
-omarchy-shell zsh.system-monitor oc true          # GPU clock offsets
-omarchy-shell zsh.system-monitor wcharge true
-omarchy-shell zsh.system-monitor displayMode night   # standard | eye | night
-
-# lighting: light-set <zone|all> <effect 0-7> <brightness> <r> <g> <b> [speed]
-./light-set 0 6 128 255 0 0 3          # keyboard, rainbow, mid, red
-./light-set off 0                      # keyboard lighting off
+omarchy-shell zsh.system-monitor aou true           # right-hand USB port while off
+omarchy-shell zsh.system-monitor oc true            # GPU clock offsets
+omarchy-shell zsh.system-monitor displayMode night  # standard | eye | night
+omarchy-shell zsh.system-monitor screenOff
 ```
+
+The same actions as file names in the bridge's inbox, without going through the
+widget (`ec-command <name>`, and every name below is in the bridge's table):
+
+```bash
+./ec-command mode-2           # mode-1 office | mode-2 gaming | mode-3 turbo
+./ec-command fanfull-on       # fanfull-on | fanfull-off
+./ec-command aou-on           # aou-on | aou-off
+./ec-command oc-on            # oc-on | oc-off (NVML clock offsets)
+./ec-command winlock-on       # winlock-on | winlock-off
+./ec-command kbdled-on        # kbdled-on | kbdled-off
+./ec-command light-on         # all four zones, brightness only
+./ec-command light-off
+./ec-command light-refresh    # read the four zones back
+
+# per zone: light-set <zone|all> <effect 0-7> <brightness 0-255> <r> <g> <b> [speed 0-15]
+./light-set 0 6 128 255 0 0 3  # keyboard, rainbow, mid, red (speed defaults to 3)
+./light-set off 0              # keyboard lighting off
+./light-set all 0 191 255 255 255   # every zone, steady, white
+```
+
+Zones are `0` keyboard, `1` logo, `2` left side, `3` right side. Effects are `0`
+常亮, `1` 钟摆, `2` 清风, `3` 海浪, `4` 呼吸, `5` 跃动, `6` 彩虹, `7` 流光.
+`light-set` only shape-checks the request and gives the shell a usage message;
+the bridge re-validates every field and range before sending a report.
 
 ## Tests
 
 ```bash
 ./sysstat --self-test      # injected GPU records, EC fixtures, bridge state, ec-command, markup
-node test/model.js         # payload validation, roles, control-center fields, markup
-python3 ec-bridge --self-test   # port + HID protocols, whitelist, light-request validation, published JSON
+node test/model.js         # payload validation, roles, control-center and lighting fields, markup
+python3 ec-bridge --self-test   # port and HID protocols, the whitelist, report pacing, retired reports, light-request validation, published JSON
 ```
 
 The bridge's self-test swaps the port layer for a fake, so the protocol is
@@ -243,5 +338,8 @@ covered without root and without touching the real EC.
 - A GPU model name comes from the machine, so it goes through `Model.plain()`
   before any `Text` or tooltip sees it, and every text sink in the panel is
   `Text.PlainText`.
-- Nothing here is written to the machine: the only files touched are the one
-  CPU-counter cache file under `$XDG_RUNTIME_DIR`.
+- The widget itself needs no privilege: the files it writes are the CPU, disk
+  and network counter caches under `$XDG_RUNTIME_DIR`, plus file names in your
+  own inbox. Hardware changes only happen through the root bridge's fixed table
+  (EC mailbox, NVML offsets), the keyboard controller's four permitted reports,
+  or Omarchy's own night light.

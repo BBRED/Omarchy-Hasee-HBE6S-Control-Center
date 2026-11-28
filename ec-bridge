@@ -41,11 +41,15 @@ Two vendor interfaces are used, both decompiled from the same package:
     "keyboard light always on". mcucontrol.dll only ever talks to HID.DLL, and
     its report layouts are:
 
-        report[0..1]  command (low, 0xC0 = set / 0xE0 = read / 0x00 for the
-                      0x0100 framing), e.g. 01 C0 light power, 03 C0 RGB,
-                      07 C0 win lock, 08 C0 keyboard light always-on,
-                      0A C0 four-area effects, 0B C0 four-area params,
-                      20 C0 reset
+        report[0..1]  command (low, 0xC0 = set / 0xE0 = read), of which this
+                      bridge is allowed to send only 03 C0 (RGB/brightness),
+                      03 E0 (read it back), 07 C0 (win lock) and
+                      08 C0 (keyboard light always-on). The other commands the
+                      vendor app knows are deliberately absent: 01 C0 (the
+                      16-bit power word) never changed anything on this
+                      firmware, and 0B C0 (four-area keyboard params) wedged
+                      the controller's interrupt-out endpoint and dropped the
+                      device off the USB bus twice. See the Lighting class.
         RGB payload:  [2]=zone [4]=effect|0x80 [5]=brightness [6]=brightness
                       [7]=(orientation<<4)|speed [8..10]=r,g,b [11..13]=bg rgb
         read reply:   [0..1]=03 E0 [2]=zone [4]=effect [5]=brightness
@@ -88,6 +92,15 @@ COMMANDS = {
     "aou-off": ("aou", False),
     "oc-on": ("oc", True),
     "oc-off": ("oc", False),
+    # Lighting: the only writes left are 03 C0 / 03 E0 plus the two one-report
+    # toggles. light-on/off change brightness, never the retired power word.
+    "winlock-on": ("winlock", True),
+    "winlock-off": ("winlock", False),
+    "kbdled-on": ("kbdled", True),
+    "kbdled-off": ("kbdled", False),
+    "light-on": ("light", True),
+    "light-off": ("light", False),
+    "light-refresh": ("lightrefresh", None),
 }
 
 # The vendor's NvSetOC(0, 100000) / NvSetOC(1, 400000): +100 MHz core,
@@ -358,72 +371,58 @@ class PowerInfo:
 
 
 class Lighting:
-    """Disabled.
+    """The keyboard controller's vendor HID collection, behind hard rails.
 
-    The vendor lighting protocol lives on the keyboard controller's vendor HID
-    collection. Writing to it on this machine wedges the controller's
-    interrupt-out endpoint and then drops the device off the USB bus
-    (error -71), so it is not used: the bridge publishes no lighting state and
-    never opens that interface. Thermal/fan/battery/OC stay on the EC mailbox,
-    which is independent of it.
+    Owner decision (option A): the only reports this path may send are
+
+        03 C0   set one zone's effect / brightness / speed / colour
+        03 E0   read one zone back
+        07 C0   Windows-key lock on/off (one report, remembered)
+        08 C0   keyboard-light-always-on timeout (one report, remembered)
+
+    01 C0, the 16-bit power word, never changed anything on this firmware; and
+    0B C0 (four-area keyboard parameters) twice wedged the controller's
+    interrupt-out endpoint hard enough to drop the device off the USB bus and
+    need a cold power cycle. Neither exists here any more.
+
+    Rails: one report at a time, at least PACE seconds apart, never retried. The
+    first OSError latches the interface as unusable for the life of the process
+    and the reason is published, so the panel can say so instead of pretending
+    the click worked. Zones are read on demand only -- never on a timer.
     """
 
-    def discover(self):
-        return None
-
-    def zones(self, effects=None):
-        return []
-
-    def read_zone(self, zone, effect=0):
-        return None
-
-    def power(self, zone, on):
-        return False
-
-    def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b,
-                 need_power=True):
-        return False
-
-    def win_lock(self, on):
-        return False
-
-    def keyboard_led_always_on(self, minutes):
-        return False
-
-    def reset(self):
-        return False
-
-    def set_power_word(self, word):
-        return False
-
-    def all_off(self):
-        return True
+    VID = 0x1A2C
+    PID = 0x1512
+    REPORT = 64
+    CMD_RGB, CMD_WINLOCK, CMD_KBD_LED = 0x03, 0x07, 0x08
+    READ_FLAG = 0xE0
+    SET_FLAG = 0xC0
+    PACE = 0.4
 
     def __init__(self):
         self.path = None
         self.tried = False
-        self.blocked_until = 0.0
+        self.blocked = None
         self.last_write = 0.0
-        self._power_word = None
+
+    def blocked_reason(self):
+        return self.blocked
 
     def discover(self):
-        """The keyboard's vendor collection, found from its report descriptor.
+        """The keyboard's vendor collection, found from sysfs alone.
 
-        Matching on VID/PID alone is not enough: this controller exposes four
-        hidraw nodes and sending a report to the wrong one blocks (or hits a
-        keyboard interface). The descriptor check is local sysfs, so the only
-        device I/O is the single probe on the node that has the vendor page.
+        Matching on VID/PID is not enough: this controller exposes four hidraw
+        nodes, and sending a report to the wrong one blocks (or hits a keyboard
+        interface). The descriptor check is local sysfs, so discovery performs
+        no device I/O at all -- the first report is the first I/O.
         """
         if self.path:
             return self.path
-        if self.blocked_until and time.time() < self.blocked_until:
-            return None
-        if self.tried:
+        if self.blocked or self.tried:
             return None
         self.tried = True
         import glob
 
-        candidates = []
         for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
             try:
                 with open(os.path.join(node, "device", "uevent")) as f:
@@ -444,11 +443,8 @@ class Lighting:
                 continue
             if (0, self.REPORT) not in Lighting.output_reports(descriptor):
                 continue
-            candidates.append("/dev/" + os.path.basename(node))
-        for dev in candidates:
-            if self._probe(dev):
-                self.path = dev
-                return dev
+            self.path = "/dev/" + os.path.basename(node)
+            return self.path
         return None
 
     @staticmethod
@@ -486,103 +482,70 @@ class Lighting:
                     reports.add((report_id, report_count * report_size // 8))
         return reports
 
-    def _probe(self, dev):
-        try:
-            reply = self._request(dev, self._cmd(self.CMD_RGB, read=True, zone=0))
-        except OSError:
-            return False
-        return bool(reply) and reply[0] == self.CMD_RGB and reply[1] == self.READ_FLAG
+    def _fail(self, exc):
+        self.blocked = f"{type(exc).__name__}: {exc}"
+        print(f"ec-bridge: lighting stopped after {self.blocked}; no retry",
+              file=sys.stderr, flush=True)
 
-    def _cmd(self, command, read=False, zone=0, effect=0):
-        payload = bytearray(self.REPORT)
-        payload[0] = command
-        payload[1] = self.READ_FLAG if read else self.SET_FLAG
+    def _report(self, payload, want_reply=False):
+        """Send exactly one report, paced, then (optionally) read one reply."""
+        if self.blocked:
+            return None
+        dev = self.discover()
+        if not dev:
+            if not self.blocked:
+                self.blocked = "no vendor HID node found"
+                print("ec-bridge: lighting unavailable: " + self.blocked,
+                      file=sys.stderr, flush=True)
+            return None
+        import select
+
+        wait = self.last_write + self.PACE - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        self.last_write = time.time()
+        try:
+            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+        except OSError as exc:
+            self._fail(exc)
+            return None
+        try:
+            os.write(fd, bytes(payload))
+            if not want_reply:
+                return True
+            if not select.select([fd], [], [], 0.25)[0]:
+                self.blocked = "no reply from the lighting controller"
+                print("ec-bridge: lighting stopped: " + self.blocked,
+                      file=sys.stderr, flush=True)
+                return None
+            return os.read(fd, 128)
+        except OSError as exc:
+            self._fail(exc)
+            return None
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    @classmethod
+    def _cmd(cls, zone, effect, read):
+        payload = bytearray(cls.REPORT)
+        payload[0] = cls.CMD_RGB
+        payload[1] = cls.READ_FLAG if read else cls.SET_FLAG
         payload[2] = zone
         payload[4] = effect
         return payload
 
-    def _failed(self, exc):
-        """A wedged endpoint must not be hammered: back off for a minute.
-
-        The controller's interrupt-out endpoint stalls if it is written faster
-        than it drains, and a stalled endpoint answers every further write with
-        ETIMEDOUT. Backing off is what keeps a misbehaving firmware from turning
-        one bad write into a dead lighting interface.
-        """
-        import errno as _errno
-        if isinstance(exc, OSError) and exc.errno in (
-                _errno.ETIMEDOUT, _errno.EBUSY, _errno.EIO, _errno.EPIPE):
-            self.blocked_until = time.time() + 60
-            self.path = None
-            self.tried = False
-            print(f"ec-bridge: lighting endpoint stalled ({exc}); backing off 60 s",
-                  file=sys.stderr, flush=True)
-            return True
-        return False
-
-    def _pace(self):
-        # The firmware drains one report at a time; rushing it wedges it.
-        wait = self.last_write + 0.08 - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        self.last_write = time.time()
-
-    @staticmethod
-    def _request(dev, payload):
-        import select
-        import time
-
-        fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            os.write(fd, bytes(payload))
-            time.sleep(0.012)
-            if not select.select([fd], [], [], 0.15)[0]:
-                return None
-            return os.read(fd, 128)
-        finally:
-            os.close(fd)
-
-    def _send(self, payload):
-        """Send a report that has no reply (all the setters).
-
-        Reads wait for an input report; writes must not, or every set would
-        cost a full timeout and a click would feel slow.
-        """
-        dev = self.discover()
-        if not dev:
-            return False
-        self._pace()
-        try:
-            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
-            try:
-                os.write(fd, bytes(payload))
-            finally:
-                os.close(fd)
-            return True
-        except OSError as exc:
-            self._failed(exc)
-            return False
-
-    # -- readings --------------------------------------------------------
-
     def read_zone(self, zone, effect=0):
-        """Read one zone's values for a given effect slot.
+        """Read one zone's stored values for the given effect slot.
 
-        The firmware stores brightness/RGB per (zone, effect) and its read reply
-        only echoes the effect that was asked for -- the *selected* effect is not
-        readable, which is why the caller passes the remembered one in.
+        The firmware keeps brightness/RGB per (zone, effect) and its reply only
+        echoes the slot that was asked for: the *selected* effect cannot be
+        read, which is why the caller passes the remembered one in.
         """
-        dev = self.discover()
-        if not dev:
-            return None
-        try:
-            reply = self._request(dev, self._cmd(self.CMD_RGB, read=True, zone=zone, effect=effect))
-        except OSError as exc:
-            self._failed(exc)
-            return None
-        if not reply or len(reply) < 11 or reply[0] != self.CMD_RGB:
-            return None
-        if reply[2] != zone:          # 0xFF means the controller has no such zone
+        reply = self._report(self._cmd(zone, effect, True), want_reply=True)
+        if not reply or len(reply) < 11 or reply[0] != self.CMD_RGB or reply[2] != zone:
             return None
         return {
             "zone": zone,
@@ -593,46 +556,38 @@ class Lighting:
             "r": reply[8], "g": reply[9], "b": reply[10],
         }
 
+    def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b):
+        payload = self._cmd(zone, 0, False)
+        payload[4] = (effect & 0x07) | 0x80
+        payload[5] = payload[6] = brightness & 0xFF
+        payload[7] = ((orientation & 1) << 4) | (speed & 0x0F)
+        payload[8], payload[9], payload[10] = r & 0xFF, g & 0xFF, b & 0xFF
+        return self._report(payload) is True
+
+    def win_lock(self, on):
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_WINLOCK
+        payload[1] = self.SET_FLAG
+        payload[2] = 1 if on else 0
+        return self._report(payload) is True
+
+    def keyboard_led_always_on(self, minutes):
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_KBD_LED
+        payload[1] = self.SET_FLAG
+        payload[2] = minutes & 0xFF
+        payload[3] = (minutes >> 8) & 0xFF
+        return self._report(payload) is True
+
     def zones(self, effects=None):
         effects = effects or {}
         found = []
         for zone in range(4):
             state = self.read_zone(zone, effects.get(zone, 0))
-            if state is not None:
-                found.append(state)
+            if state is None:
+                break             # the first failure latches; stop hammering
+            found.append(state)
         return found
-
-    # -- actions ---------------------------------------------------------
-
-    # Each zone owns two bits of a 16-bit power word that travels in
-    # report[2..3] (little endian). Open sets the zone's bits, Close clears
-    # them -- the vendor keeps that word in memory and sends the *result*.
-    # Sending "zone" in report[2] instead (which is what a reading of the
-    # disassembly suggests at first glance) sets bit 0, which is the
-    # keyboard's bit, and leaves the lights on for good.
-    POWER_BITS = {0: 0x0003, 1: 0x000C, 2: 0x0030, 3: 0x00C0}
-    # The vendor's own initial state: logo and both side strips on, keyboard
-    # lighting off.
-    POWER_DEFAULT = 0x0070
-
-    def power(self, zone, on):
-        """Turn one zone's lighting on or off.
-
-        The report carries a 16-bit power word in report[2..3] (little endian)
-        and each zone owns two bits of it: keyboard 0x0003, logo 0x000C, left
-        side 0x0030, right side 0x00C0. Opening sets the zone's bits, closing
-        clears them, and the *whole word* is sent -- the controller keeps no
-        per-zone state of its own.
-
-        The controller does not read the word back, so it is mirrored here and
-        the vendor's initial value (0x0070) is the starting point.
-        """
-        if zone not in self.POWER_BITS:
-            return False
-        word = self.power_word()
-        mask = self.POWER_BITS[zone]
-        word = (word | mask) if on else (word & ~mask)
-        return self.set_power_word(word)
 
 # lighting request files carry values, so the JSON below is validated field by
 # field and range by range before any of it reaches the controller.
@@ -679,6 +634,7 @@ class Bridge:
         self.winlock_path = os.path.join(state_dir, "winlock")
         self.kbdled_path = os.path.join(state_dir, "kbdled")
         self.light_zones = []
+        self.last_light_read = 0.0
         self.polls = 0
         # If this file exists, lighting is left alone entirely. It is the
         # documented escape hatch for a controller that misbehaves.
@@ -727,18 +683,16 @@ class Bridge:
             state["fanMode"] = fan_mode_from_ec_ram(self.ec_ram)
             state["oc"] = self.nvml.offsets()
             state["cpu"] = self.power.read()
-            # Four HID round trips cost a couple of hundred milliseconds, so the
-            # lighting state is refreshed every few polls rather than each one.
             self.polls += 1
-            if os.path.exists(self.lighting_off_path):
-                # Disabled: do not even probe the controller (probing writes).
-                self.light_zones = []
-            elif not self.light_zones or self.polls % 6 == 1:
-                self.light_zones = self.light.zones(self.light_effects)
+            # Zones are read on demand (the panel asks when it opens, and a set
+            # reads back what it wrote), never on a timer: every read is a
+            # report to the keyboard controller.
             state["lighting"] = {
                 "zones": self.light_zones,
                 "winlock": self.remembered(self.winlock_path),
                 "kbdled": self.remembered(self.kbdled_path),
+                "blocked": self.light.blocked_reason(),
+                "disabled": os.path.exists(self.lighting_off_path),
             }
             state["ts"] = int(time.time())
             self.last = state
@@ -811,29 +765,9 @@ class Bridge:
                     if ok:
                         write_atomic(self.kbdled_path, "1\n" if value else "0\n")
                 elif kind == "light":
-                    if value:
-                        # The vendor's default: logo and both side strips on,
-                        # the keyboard's own lighting off.
-                        ok = self.light.set_power_word(self.light.POWER_DEFAULT)
-                        # Every zone, not just the logo/sides: the keyboard has
-                        # to be powered too. Restore each zone's own effect and
-                        # a usable brightness if it was zeroed by the off path.
-                        for zone in range(4):
-                            current = self.light.read_zone(zone, 0) or {}
-                            self.light.set_zone(zone, current.get("effect", 0),
-                                                current.get("brightness", 0) or
-                                                (128 if zone == 0 else 191),
-                                                current.get("speed", 2),
-                                                current.get("orientation", 0),
-                                                current.get("r", 255),
-                                                current.get("g", 186 if zone == 0 else 0),
-                                                current.get("b", 0), need_power=True)
-                    else:
-                        ok = self.light.all_off()
-                    self.light_zones = []
-                elif kind == "lightreset":
-                    ok = self.light.reset()
-                    self.light_zones = []
+                    ok = self.set_all_zones(value)
+                elif kind == "lightrefresh":
+                    ok = self.refresh_lighting(force=True)
                 acted = True
                 if not ok:
                     print(f"ec-bridge: {name} did not take effect", file=sys.stderr, flush=True)
@@ -846,10 +780,59 @@ class Bridge:
                     pass
         return acted
 
+    def refresh_lighting(self, force=False):
+        """Read the four zones, at most once every five seconds.
+
+        Every read is a report to the controller, so this is never called from
+        publish(): the panel asks for it when it opens, and a set reads back
+        what it just wrote.
+        """
+        if os.path.exists(self.lighting_off_path) or self.light.blocked_reason():
+            self.light_zones = []
+            return False
+        now = time.time()
+        if not force and now - self.last_light_read < 5.0:
+            return False
+        self.last_light_read = now
+        self.light_zones = self.light.zones(self.light_effects)
+        return True
+
+    def set_all_zones(self, on):
+        """Master switch, brightness only (the 01 C0 power word is gone).
+
+        "off" writes brightness 0 in each zone's remembered effect slot -- the
+        one path measured to actually turn the strips dark. "on" restores a
+        usable brightness there.
+        """
+        defaults = {0: (255, 186, 0), 1: (255, 0, 0), 2: (255, 0, 0), 3: (255, 0, 0)}
+        cached = {state.get("zone"): state for state in self.light_zones}
+        ok = True
+        for zone in range(4):
+            state = cached.get(zone, {})
+            r, g, b = state.get("r"), state.get("g"), state.get("b")
+            if r is None or g is None or b is None:
+                r, g, b = defaults[zone]
+            brightness = 0
+            if on:
+                brightness = state.get("brightness") or (128 if zone == 0 else 191)
+            ok = self.light.set_zone(
+                zone, self.light_effects.get(zone, 0), brightness,
+                state.get("speed", 2), state.get("orientation", 0), r, g, b) and ok
+            if self.light.blocked_reason():
+                self.light_zones = []
+                return False
+        self.light_zones = []
+        self.refresh_lighting(force=True)
+        return ok
+
     def apply_light_request(self, path):
         if os.path.exists(self.lighting_off_path):
             print("ec-bridge: lighting disabled by lighting-off marker; request ignored",
                   file=sys.stderr, flush=True)
+            return
+        if self.light.blocked_reason():
+            print(f"ec-bridge: lighting stopped ({self.light.blocked_reason()}); "
+                  "request ignored", file=sys.stderr, flush=True)
             return
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -866,32 +849,25 @@ class Bridge:
             for zone in zones:
                 self.light_effects[zone] = req["effect"]
             self.save_effects()
-        if req.get("on") is False:
-            for zone in zones:
-                self.light.power(zone, False)
-            self.light_zones = []
-            return
+        cached = {state.get("zone"): state for state in self.light_zones}
         for zone in zones:
-            current = self.light.read_zone(zone, self.light_effects.get(zone, 0)) or {}
-            self.light.set_zone(
-                zone,
-                req.get("effect", current.get("effect", 0)),
-                req.get("brightness", current.get("brightness", 128)),
-                req.get("speed", current.get("speed", 3)),
-                req.get("orientation", current.get("orientation", 0)),
-                req.get("r", current.get("r", 255)),
-                req.get("g", current.get("g", 255)),
-                req.get("b", current.get("b", 255)),
-                need_power=current == {},
-            )
-        # Re-read just these zones and merge them in, so the next publish shows
-        # the new selection without another four-zone sweep.
-        merged = {state["zone"]: state for state in self.light_zones}
-        for zone in zones:
-            state = self.light.read_zone(zone, self.light_effects.get(zone, 0))
-            if state is not None:
-                merged[zone] = state
-        self.light_zones = [merged[key] for key in sorted(merged)]
+            base = cached.get(zone, {})
+            effect = self.light_effects.get(zone, req.get("effect", 0))
+            brightness = req.get("brightness", base.get("brightness", 128))
+            if req.get("on") is False:
+                brightness = 0
+            ok = self.light.set_zone(
+                zone, effect, brightness,
+                req.get("speed", base.get("speed", 2)),
+                req.get("orientation", base.get("orientation", 0)),
+                req.get("r", base.get("r", 255)),
+                req.get("g", base.get("g", 186 if zone == 0 else 0)),
+                req.get("b", base.get("b", 0)))
+            if not ok:
+                break         # latched: do not send the remaining zones
+        # One sweep, so the panel shows exactly what the firmware kept.
+        self.light_zones = []
+        self.refresh_lighting(force=True)
 
     def run(self, stop=None):
         # The inbox is checked often (a click should feel immediate) while the
@@ -965,9 +941,22 @@ def self_test():
     # Whitelist: unknown names are not executed.
     check("mode-9" not in COMMANDS and "rm-rf" not in COMMANDS, "unknown commands are absent")
     check(COMMANDS["fanfull-on"] == ("fanfull", True), "fan-full mapping")
-    check(COMMANDS["oc-on"] == ("oc", True) and COMMANDS["oc-off"] == ("oc", False), "oc mapping")
-    check("winlock-on" not in COMMANDS and "light-off" not in COMMANDS,
-          "lighting commands are not exposed")
+    check(COMMANDS["winlock-on"] == ("winlock", True), "win-lock mapping")
+    check(COMMANDS["kbdled-on"] == ("kbdled", True), "keyboard-light mapping")
+    check(COMMANDS["light-off"] == ("light", False), "lighting master switch")
+    check(COMMANDS["light-refresh"][0] == "lightrefresh", "lighting refresh")
+    check("light-reset" not in COMMANDS, "the controller reset is not exposed")
+    check(Lighting.PACE >= 0.4, "lighting reports are paced")
+    check(not hasattr(Lighting, "set_power_word") and not hasattr(Lighting, "power"),
+          "the retired power word is gone")
+    check(not hasattr(Lighting, "reset"), "the reset report is gone")
+
+    # Lighting requests are validated field by field before any of it is sent.
+    check(parse_light_request('{"zone":0,"brightness":128}') is not None,
+          "a well-formed light request is accepted")
+    check(parse_light_request('{"zone":9}') is None, "an out-of-range zone is rejected")
+    check(parse_light_request('{"zone":0,"shell":"rm -rf /"}') is None,
+          "unknown light request fields are rejected")
 
     # Inbox handling: a known name is consumed, an unknown one is dropped.
     import tempfile
@@ -977,34 +966,26 @@ def self_test():
         open(os.path.join(inbox, "mode-1"), "w").close()
         open(os.path.join(inbox, "evil"), "w").close()
         class StubLight:
+            """Records what the bridge asks of the controller."""
+
             def __init__(self):
                 self.set_calls = []
-                self.power_calls = []
-                self.reset_calls = 0
+                self.blocked = None
+
+            def blocked_reason(self):
+                return self.blocked
 
             def zones(self, effects=None):
                 effects = effects or {}
-                return [{"zone": 0, "effect": effects.get(0, 0), "brightness": 128,
-                         "speed": 3, "orientation": 0, "r": 255, "g": 186, "b": 0}]
+                return [{"zone": zone, "effect": effects.get(zone, 0),
+                         "brightness": 128, "speed": 3, "orientation": 0,
+                         "r": 255, "g": 186, "b": 0} for zone in range(4)]
 
             def read_zone(self, zone, effect=0):
                 return {"zone": zone, "effect": effect, "brightness": 128, "speed": 3,
                         "orientation": 0, "r": 255, "g": 186, "b": 0}
 
-            def power(self, zone, on):
-                self.power_calls.append((zone, on))
-                return True
-
-            def set_power_word(self, word):
-                self.power_calls.append(("word", word))
-                return True
-
-            def all_off(self):
-                self.power_calls.append(("all_off",))
-                return True
-
-            def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b,
-                         need_power=True):
+            def set_zone(self, zone, effect, brightness, speed, orientation, r, g, b):
                 self.set_calls.append((zone, effect, brightness, speed, orientation, r, g, b))
                 return True
 
@@ -1012,10 +993,6 @@ def self_test():
                 return True
 
             def keyboard_led_always_on(self, minutes):
-                return True
-
-            def reset(self):
-                self.reset_calls += 1
                 return True
 
         class StubNvml:

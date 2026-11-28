@@ -509,12 +509,123 @@ mem_probe() { # "usage<sep>usedGb<sep>totalGb"
     }' /proc/meminfo 2>/dev/null
 }
 
+# ---------------------------------------------------------------------- rates
+# Read/write and network rates need two samples. The counters from the previous
+# poll live in a runtime file, so a normal poll costs nothing extra; a cold or
+# stale cache takes one more 250 ms sample and reports the rate for it.
+rate_dir() {
+  local dir=${XDG_RUNTIME_DIR:-/tmp/zsh-system-monitor-$(id -u)}
+  mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$dir"
+}
+
+# rate_probe <name> <counterA> <counterB> <divisor> -> "a<sep>b"
+# Also stores the counters for the next poll. Empty output means "no rate yet".
+rate_probe() {
+  local name=$1 a=$2 b=$3 divisor=$4 dir cache now prev_t prev_a prev_b dt out=""
+  dir=$(rate_dir) || return 1
+  cache=$dir/$name.rate
+  now=$(date +%s%N)
+  if [[ -r $cache ]]; then
+    IFS=' ' read -r prev_t prev_a prev_b <"$cache" 2>/dev/null || true
+    if [[ -n ${prev_t:-} && -n ${prev_a:-} && -n ${prev_b:-} ]] \
+      && (( a >= prev_a && b >= prev_b )); then
+      dt=$((now - prev_t))
+      if (( dt > 100000000 && dt < 60000000000 )); then
+        out=$(awk -v da=$((a - prev_a)) -v db=$((b - prev_b)) -v dt=$dt \
+          -v div="$divisor" -v sep="$sep" \
+          'BEGIN { printf "%.1f%s%.1f", da / dt * 1e9 / div, sep, db / dt * 1e9 / div }')
+      fi
+    fi
+  fi
+  printf '%s %s %s\n' "$now" "$a" "$b" >"$cache" 2>/dev/null || true
+  printf '%s' "$out"
+}
+
+# ----------------------------------------------------------------------- disk
+disk_counters() { # "sectorsRead<sep>sectorsWritten", whole drives only
+  awk -v sep="$sep" \
+    '$3 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|mmcblk[0-9]+)$/ { r += $6; w += $10 }\
+     END { printf "%d%s%d", r + 0, sep, w + 0 }' /proc/diskstats 2>/dev/null
+}
+
+disk_mb() { # "readMb<sep>writeMb"
+  local counters r w out
+  counters=$(disk_counters)
+  IFS=$sep read -r r w <<<"$counters"
+  out=$(rate_probe disk "${r:-0}" "${w:-0}" 1048576)
+  if [[ -z $out ]]; then
+    sleep 0.25
+    counters=$(disk_counters)
+    IFS=$sep read -r r w <<<"$counters"
+    out=$(rate_probe disk "${r:-0}" "${w:-0}" 1048576)
+  fi
+  printf '%s' "$out"
+}
+
+disk_json() {
+  local rates rm wm fs usage used total
+  rates=$(disk_mb)
+  if [[ -n $rates ]]; then
+    IFS=$sep read -r rm wm <<<"$rates"
+  fi
+  fs=$(df -P -BM / 2>/dev/null | awk -v sep="$sep" \
+    'NR == 2 { gsub("%", "", $5); printf "%d%s%.1f%s%.1f", $5, sep, $3 / 1024, sep, $2 / 1024 }')
+  if [[ -n $fs ]]; then
+    IFS=$sep read -r usage used total <<<"$fs"
+  fi
+  printf '{"readMb":%s,"writeMb":%s,"usage":%s,"usedGb":%s,"totalGb":%s}' \
+    "$(json_num "${rm:-}")" "$(json_num "${wm:-}")" \
+    "$(json_num "${usage:-}")" "$(json_num "${used:-}")" "$(json_num "${total:-}")"
+}
+
+# --------------------------------------------------------------------- network
+net_counters() { # "rx<sep>tx<sep>busiestInterface"
+  awk -F: -v sep="$sep" '
+    NR > 2 {
+      name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name)
+      if (name ~ /^(lo|docker.*|br-.*|veth.*|tun.*|tap.*|virbr.*|wg.*)$/) next
+      n = split($2, f, /[ \t]+/)
+      vals = 0; rx = 0; tx = 0
+      for (i = 1; i <= n; i++) {
+        if (f[i] == "") continue
+        vals++
+        if (vals == 1) rx = f[i]
+        else if (vals == 9) tx = f[i]
+      }
+      if (!vals) next
+      rx += 0; tx += 0
+      total_rx += rx; total_tx += tx
+      if (rx + tx > best) { best = rx + tx; busiest = name }
+    }
+    END { printf "%d%s%d%s%s", total_rx + 0, sep, total_tx + 0, sep, busiest }
+  ' /proc/net/dev 2>/dev/null
+}
+
+net_json() {
+  local counters rx tx iface rates rk tk
+  counters=$(net_counters)
+  IFS=$sep read -r rx tx iface <<<"$counters"
+  rates=$(rate_probe net "${rx:-0}" "${tx:-0}" 1024)
+  if [[ -z $rates ]]; then
+    sleep 0.25
+    counters=$(net_counters)
+    IFS=$sep read -r rx tx iface <<<"$counters"
+    rates=$(rate_probe net "${rx:-0}" "${tx:-0}" 1024)
+  fi
+  if [[ -n $rates ]]; then
+    IFS=$sep read -r rk tk <<<"$rates"
+  fi
+  iface=$(printf '%s' "${iface:-}" | tr -cd 'A-Za-z0-9_.:-' | cut -c1-24)
+  printf '{"rxKb":%s,"txKb":%s,"iface":"%s"}' \
+    "$(json_num "${rk:-}")" "$(json_num "${tk:-}")" "$(plain "$iface")"
+}
+
 # ------------------------------------------------------------------ self-test
 
 # Runs the real script against injected GPU data, so the parsing, the record
 # separator, and plain() are exercised without touching this machine.
 self_test() {
-  local tmp out code name
+  local tmp out code name past
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' RETURN
 
@@ -689,6 +800,51 @@ JSON
   assert "$out" '.cpu.freqCur == 2200 and .cpu.freqMax == 5400' "the frequencies were not read"
   assert "$out" '.cpu.epp == "balance_performance"' "the energy preference was not read"
 
+  # Disk and network rates are two-sample collectors, so the sample a previous
+  # poll would have left behind is injected as the cache file: a timestamp two
+  # seconds back and zeroed counters, which every real counter exceeds. The
+  # figures must be numbers or null, never strings, and the interface name must
+  # leave the probe sanitized.
+  mkdir -p "$tmp/io/zsh-system-monitor"
+  past=$(($(date +%s%N) - 2000000000))
+  printf '%s 0 0\n' "$past" > "$tmp/io/zsh-system-monitor/disk.rate"
+  printf '%s 0 0\n' "$past" > "$tmp/io/zsh-system-monitor/net.rate"
+  out=$(XDG_RUNTIME_DIR="$tmp/io" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" bash "$0") \
+    || fail "the run with an injected disk/net sample exited non-zero"
+  assert "$out" '.disk != null and (.disk | type) == "object"' "the disk block is missing"
+  assert "$out" '.disk.readMb != null and (.disk.readMb | type) == "number"' \
+    "the injected disk sample produced no read rate"
+  assert "$out" '.disk.writeMb != null and (.disk.writeMb | type) == "number"' \
+    "the injected disk sample produced no write rate"
+  assert "$out" '(.disk.usage | type) == "number" and .disk.usage >= 0 and .disk.usage <= 100' \
+    "the root filesystem usage is invalid"
+  assert "$out" '(.disk.usedGb | type) == "number" and (.disk.totalGb | type) == "number"' \
+    "the root filesystem sizes are not numbers"
+  assert "$out" '.disk.totalGb > 0 and .disk.usedGb >= 0 and .disk.usedGb <= .disk.totalGb' \
+    "the root filesystem sizes are misaligned"
+  assert "$out" '.net != null and (.net | type) == "object"' "the net block is missing"
+  assert "$out" '(.net.rxKb | type) == "number" and (.net.txKb | type) == "number"' \
+    "the injected network sample produced no rates"
+  assert "$out" '(.net.iface | type) == "string"' "the interface name is not a string"
+  assert "$out" '.net.iface | test("^[A-Za-z0-9_.:-]*$")' \
+    "markup or a space survived in the interface name"
+  assert "$out" '.net.iface | length <= 24' "the interface name was not capped"
+  # The pre-existing fields must still be there, in one valid JSON object.
+  assert "$out" '.ts > 0 and (.cpu | type) == "object" and .cpu.cores > 0' \
+    "the payload lost its existing fields"
+  assert "$out" '.memory != null and .memory.usage > 0' "the memory block was lost"
+
+  # With no cached sample the collectors take their own 250 ms sample; the
+  # shapes must be the same there, a number or null, never a string.
+  out=$(XDG_RUNTIME_DIR="$tmp/cold" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" bash "$0") \
+    || fail "the cold-cache run exited non-zero"
+  assert "$out" '(.disk.readMb == null or (.disk.readMb | type) == "number") and
+                 (.disk.writeMb == null or (.disk.writeMb | type) == "number") and
+                 (.disk.usage == null or (.disk.usage | type) == "number") and
+                 (.net.rxKb == null or (.net.rxKb | type) == "number") and
+                 (.net.txKb == null or (.net.txKb | type) == "number")' \
+    "a cold-cache run reported a non-numeric disk or network figure"
+
   # Two polls in a row: the second reads the counters the first stored.
   out=$(XDG_RUNTIME_DIR="$tmp" bash "$0")
   [[ -f $tmp/zsh.system-monitor-$(id -u)/cpu.stat ]] || fail "cpu state file was not written"
@@ -835,11 +991,14 @@ main() {
       "$(json_num "${musage:-}")" "$(json_num "${mused:-}")" "$(json_num "${mtotal:-}")")
   fi
 
-  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"ts":%s}\n' \
+  disk_json=$(disk_json)
+  net_json=$(net_json)
+
+  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"ts":%s}\n' \
     "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
     "$([[ $fan_json == null ]] && ec_fan_hint && echo true || echo false)" \
     "$ec_reader_ok" \
-    "$battery" "$display" "$mem_json" "$(date +%s)"
+    "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$(date +%s)"
 }
 
 # Only this line is the payload; a probe that printed a warning on stderr is

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "zsh.system-monitor",
   "name": "System Monitor",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "author": "zsh",
   "license": "MIT",
   "description": "CPU/GPU/fan/battery in the bar and panel, plus the vendor control center: thermal modes, fan full speed, GPU overclock, RGB lighting, display modes and switches.",

@@ -25,6 +25,11 @@ Panel {
   property bool sampled: false
   property bool readFailed: false
   property bool queued: false
+  // The card is paged: every section below carries the number of the tab it
+  // belongs to, so one page fits the screen instead of a long scroll.
+  // 0 CPU + fans, 1 GPU, 2 memory, 3 disk, 4 network, 5 keyboard, 6 power,
+  // 7 control center + display.
+  property int tab: 0
   property string lastPayload: ""
 
   readonly property string scriptPath: decodePath(Qt.resolvedUrl("sysstat"))
@@ -64,6 +69,8 @@ Panel {
       if (lightZones[i].zone === lightZone) return lightZones[i]
     return null
   }
+  readonly property var disk: stats && stats.disk ? stats.disk : null
+  readonly property var net: stats && stats.net ? stats.net : null
   readonly property var display: stats && stats.display ? stats.display : null
   // 0 standard, 1 eye shield, 2 night — derived from the night-light temperature.
   readonly property int displayMode: {
@@ -226,6 +233,17 @@ Panel {
     return strings.t("light.eff7")
   }
 
+  function rateMb(value) {
+    if (value === null || value === undefined) return "\u2014"
+    return strings.t("values.rateMb").arg(numbered(value, value < 10 ? 1 : 0))
+  }
+
+  function rateKb(value) {
+    if (value === null || value === undefined) return "\u2014"
+    if (value >= 1024) return root.rateMb(value / 1024)
+    return strings.t("values.rateKb").arg(numbered(value, value < 10 ? 1 : 0))
+  }
+
   function batteryStateText(state) {
     var _lang = strings.language
     if (state === "fully-charged") return strings.t("battery.stateFull")
@@ -385,6 +403,15 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): void { root.refreshAll() }
+    // Select a page by number: 0 CPU/fans, 1 GPU, 2 memory, 3 disk, 4 network,
+    // 5 keyboard lighting, 6 power, 7 control center. Selecting the keyboard
+    // page also asks the bridge for the zone values, since reading them costs a
+    // report to the controller.
+    function setTab(index: string): string {
+      root.tab = Math.max(0, Math.min(7, parseInt(index, 10) || 0))
+      if (root.tab === 5) root.sendEcCommand("light-refresh")
+      return String(root.tab)
+    }
     function payload(): string { return root.lastPayload }
     // Same two actions the fan section's buttons run, for a keybinding or a
     // script: the terminal asks for the password, so nothing happens silently.
@@ -702,12 +729,52 @@ Panel {
           }
         }
 
-        // ---------- CPU ----------
-        PanelSeparator { foreground: root.foreground }
+        // ---------- Tabs ----------
+        Flow {
+          id: tabRow
+          width: parent.width
+          spacing: Style.space(3)
 
+          readonly property real cellWidth: (width - spacing * 3) / 4
+
+          Repeater {
+            model: [
+              { id: 0, label: strings.t("tab.cpu") },
+              { id: 1, label: strings.t("tab.gpu") },
+              { id: 2, label: strings.t("tab.memory") },
+              { id: 3, label: strings.t("tab.disk") },
+              { id: 4, label: strings.t("tab.network") },
+              { id: 5, label: strings.t("tab.keyboard") },
+              { id: 6, label: strings.t("tab.power") },
+              { id: 7, label: strings.t("tab.control") }
+            ]
+            Button {
+              required property var modelData
+              width: tabRow.cellWidth
+              height: Style.spacing.controlHeight
+              text: modelData.label
+              fontSize: Style.font.caption
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              active: root.tab === modelData.id
+              // The keyboard tab asks the bridge for the current zone values:
+              // each read is a report, so it only happens on demand.
+              onClicked: {
+                root.tab = modelData.id
+                if (modelData.id === 5) root.sendEcCommand("light-refresh")
+              }
+            }
+          }
+        }
+
+        // ---------- CPU ----------
         Column {
           width: parent.width
           spacing: Style.space(8)
+          visible: root.tab === 0
+
+          PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.cpu")
@@ -784,11 +851,12 @@ Panel {
         }
 
         // ---------- GPU ----------
-        PanelSeparator { foreground: root.foreground }
-
         Column {
           width: parent.width
           spacing: Style.space(8)
+          visible: root.tab === 1
+
+          PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.gpu")
@@ -849,11 +917,12 @@ Panel {
         }
 
         // ---------- Fan ----------
-        PanelSeparator { foreground: root.foreground }
-
         Column {
           width: parent.width
           spacing: Style.space(8)
+          visible: root.tab === 0
+
+          PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.fan")
@@ -938,7 +1007,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.ecWritable
+          visible: root.ecWritable && root.tab === 7
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1015,6 +1084,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
+          visible: root.tab === 7
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1065,7 +1135,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.battery !== null
+          visible: root.battery !== null && root.tab === 6
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1102,12 +1172,254 @@ Panel {
           }
         }
 
-        // ---------- Memory ----------
-        PanelSeparator { foreground: root.foreground }
-
+        // ---------- Disk ----------
         Column {
           width: parent.width
           spacing: Style.space(8)
+          visible: root.tab === 3
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("disk.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Meter {
+            visible: root.disk !== null && root.disk.usage !== null
+            label: strings.t("disk.space")
+            value: root.disk && root.disk.usage !== null ? root.percent(root.disk.usage) : ""
+            split: root.disk && root.disk.usedGb !== null && root.disk.totalGb !== null
+              ? strings.t("values.gbPair").arg(numbered(root.disk.usedGb, 1)).arg(numbered(root.disk.totalGb, 1))
+              : ""
+            fraction: fill(root.disk ? root.disk.usage : null, 100)
+          }
+
+          StatRow {
+            label: strings.t("disk.read")
+            value: root.rateMb(root.disk ? root.disk.readMb : null)
+          }
+
+          StatRow {
+            label: strings.t("disk.write")
+            value: root.rateMb(root.disk ? root.disk.writeMb : null)
+          }
+        }
+
+        // ---------- Network ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 4
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("net.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatRow {
+            label: strings.t("net.down")
+            value: root.rateKb(root.net ? root.net.rxKb : null)
+          }
+
+          StatRow {
+            label: strings.t("net.up")
+            value: root.rateKb(root.net ? root.net.txKb : null)
+          }
+
+          StatRow {
+            visible: !!(root.net && root.net.iface)
+            label: strings.t("net.iface")
+            value: root.net && root.net.iface ? root.net.iface : ""
+          }
+        }
+
+        // ---------- Keyboard lighting ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 5 && root.ec !== null
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("light.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Row {
+            id: zoneRow
+            width: parent.width
+            spacing: Style.space(6)
+            visible: root.lightZones.length > 0
+
+            Repeater {
+              model: root.lightZones
+              Button {
+                required property var modelData
+                width: (zoneRow.width - zoneRow.spacing * 3) / 4
+                height: Style.spacing.controlHeight
+                text: modelData.zone === 0 ? strings.t("light.zone0")
+                  : modelData.zone === 1 ? strings.t("light.zone1")
+                  : modelData.zone === 2 ? strings.t("light.zone2") : strings.t("light.zone3")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightZone === modelData.zone
+                onClicked: root.lightZone = modelData.zone
+              }
+            }
+          }
+
+          Row {
+            id: effectRow
+            width: parent.width
+            spacing: Style.space(3)
+            visible: root.lightZones.length > 0
+
+            readonly property real cellWidth: (width - spacing * 7) / 8
+
+            Repeater {
+              model: [0, 1, 2, 3, 4, 5, 6, 7]
+              Button {
+                required property var modelData
+                width: effectRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: root.effectLabel(modelData)
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightCurrent !== null && root.lightCurrent.effect === modelData
+                onClicked: root.setLight(modelData,
+                  root.lightCurrent ? root.lightCurrent.brightness : 128,
+                  root.lightCurrent ? root.lightCurrent.r : 255,
+                  root.lightCurrent ? root.lightCurrent.g : 186,
+                  root.lightCurrent ? root.lightCurrent.b : 0)
+              }
+            }
+          }
+
+          Row {
+            id: brightnessRow
+            width: parent.width
+            spacing: Style.space(6)
+            visible: root.lightZones.length > 0
+
+            readonly property real cellWidth: (width - spacing * 2) / 3
+
+            Repeater {
+              model: [64, 128, 255]
+              Button {
+                required property var modelData
+                width: brightnessRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: modelData === 64 ? strings.t("light.dim")
+                  : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.lightCurrent !== null && root.lightCurrent.brightness === modelData
+                onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0, modelData,
+                  root.lightCurrent ? root.lightCurrent.r : 255,
+                  root.lightCurrent ? root.lightCurrent.g : 186,
+                  root.lightCurrent ? root.lightCurrent.b : 0)
+              }
+            }
+          }
+
+          Row {
+            id: colourRow
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.lightZones.length > 0
+
+            readonly property real cellWidth: (width - spacing * 6) / 7
+
+            Repeater {
+              model: [
+                { r: 255, g: 255, b: 255 },
+                { r: 255, g: 45, b: 45 },
+                { r: 34, g: 197, b: 94 },
+                { r: 59, g: 130, b: 246 },
+                { r: 255, g: 186, b: 0 },
+                { r: 168, g: 85, b: 247 },
+                { r: 0, g: 0, b: 0 }
+              ]
+              Button {
+                required property var modelData
+                required property int index
+                width: colourRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: index === 6 ? "\u2715" : ""
+                fontSize: Style.font.caption
+                foreground: index === 6 ? root.foreground : Qt.rgba(0, 0, 0, 0)
+                fontFamily: root.fontFamily
+                bordered: true
+                background: index === 6 ? "transparent" : Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
+                tooltipText: index === 6 ? strings.t("light.off") : ""
+                onClicked: {
+                  if (index === 6) { root.lightOff(); return }
+                  root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
+                    root.lightCurrent ? root.lightCurrent.brightness : 128,
+                    modelData.r, modelData.g, modelData.b)
+                }
+              }
+            }
+          }
+
+          ToggleRow {
+            label: strings.t("light.kbdled")
+            value: !!root.lighting && root.lighting.kbdled === 1
+            onToggled: root.sendEcCommand(root.lighting && root.lighting.kbdled === 1 ? "kbdled-off" : "kbdled-on")
+          }
+
+          ToggleRow {
+            label: strings.t("light.winlock")
+            value: !!root.lighting && root.lighting.winlock === 1
+            onToggled: root.sendEcCommand(root.lighting && root.lighting.winlock === 1 ? "winlock-off" : "winlock-on")
+          }
+
+          // A controller that stopped answering is reported, never hidden: the
+          // bridge latches on the first error and stops writing for good.
+          Text {
+            width: parent.width
+            visible: !!(root.lighting && root.lighting.blocked)
+            textFormat: Text.PlainText
+            text: root.lighting && root.lighting.blocked
+              ? strings.t("light.blocked").arg(root.lighting.blocked) : ""
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+
+          Button {
+            width: parent.width
+            height: Style.spacing.controlHeight
+            text: strings.t("light.refresh")
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            bordered: true
+            onClicked: root.sendEcCommand("light-refresh")
+          }
+        }
+
+        // ---------- Memory ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 2
+
+          PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.memory")

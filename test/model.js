@@ -159,6 +159,73 @@ check(lit.ec.lighting.winlock === 1 && lit.ec.lighting.kbdled === 0, "the two sw
 const noLight = sandbox.parseStats(JSON.stringify({ ec: { mode: 2 } }))
 check(noLight.ec.lighting === null, "no lighting block means no lighting")
 
+// The bridge's rails: it reports why the controller stopped and whether the
+// owner turned lighting off, and the panel shows that reason verbatim, so both
+// fields have to come through. Only a real string and a real boolean count.
+const rails = sandbox.parseStats(JSON.stringify({
+  ec: { mode: 2, lighting: {
+    zones: [],
+    blocked: "OSError: no vendor HID node found",
+    disabled: true
+  } }
+}))
+check(rails.ec.lighting.blocked === "OSError: no vendor HID node found",
+  "the blocked reason survives")
+check(rails.ec.lighting.disabled === true, "the disabled marker survives")
+check(rails.ec.lighting.zones.length === 0, "no zones read means none invented")
+const noRails = sandbox.parseStats(JSON.stringify({
+  ec: { lighting: { blocked: 5, disabled: "yes" } }
+}))
+check(noRails.ec.lighting.blocked === "", "a non-string blocked reason is dropped")
+check(noRails.ec.lighting.disabled === false, "a truthy non-boolean does not disable")
+const markupRails = sandbox.parseStats(JSON.stringify({
+  ec: { lighting: { blocked: "<b>hidraw</b>", disabled: 1 } }
+}))
+check(markupRails.ec.lighting.blocked === "bhidraw/b", "markup is stripped from the reason")
+check(markupRails.ec.lighting.disabled === false, "only the boolean true disables lighting")
+
+// Disk and network: rates come from kernel counter deltas, the root usage from
+// df, and the interface name out of the machine like the GPU name. All of it
+// is a number or null, never a plausible-looking figure invented from junk.
+const io = sandbox.parseStats(JSON.stringify({
+  disk: { readMb: 12.5, writeMb: 3.2, usage: 16, usedGb: 142.7, totalGb: 929.5 },
+  net: { rxKb: 512.4, txKb: 18.1, iface: "wlp0s20f3" }
+}))
+check(io.disk !== null && io.disk.readMb === 12.5 && io.disk.writeMb === 3.2, "disk rates survive")
+check(io.disk.usage === 16 && io.disk.usedGb === 142.7 && io.disk.totalGb === 929.5,
+  "disk space figures survive")
+check(io.net !== null && io.net.rxKb === 512.4 && io.net.txKb === 18.1, "network rates survive")
+check(io.net.iface === "wlp0s20f3", "an interface name survives")
+
+const oddIo = sandbox.parseStats(JSON.stringify({
+  disk: { readMb: 1e9, writeMb: -1, usage: 400, usedGb: -5, totalGb: 1e9 },
+  net: { rxKb: -1, txKb: 1e12, iface: "enp0s31f6" }
+}))
+check(oddIo.disk.readMb === null && oddIo.disk.writeMb === null,
+  "impossible disk rates become null")
+check(oddIo.disk.usage === null && oddIo.disk.usedGb === null && oddIo.disk.totalGb === null,
+  "impossible disk sizes become null")
+check(oddIo.net.rxKb === null && oddIo.net.txKb === null,
+  "impossible network rates become null")
+check(oddIo.net.iface === "enp0s31f6", "a good interface survives bad neighbouring figures")
+
+const hostileIface = sandbox.parseStats(JSON.stringify({
+  net: { rxKb: 1, txKb: 2, iface: "<img src=\"x\"> wlan0" }
+}))
+check(!/[<>&"\\]/.test(hostileIface.net.iface), "markup is stripped from the interface name")
+check(hostileIface.net.iface === "img src=x wlan0", "the interface keeps its text")
+const longIface = sandbox.parseStats(JSON.stringify({ net: { iface: "e".repeat(80) } }))
+check(longIface.net.iface.length === 24, "the interface name is capped")
+
+const partialIo = sandbox.parseStats(JSON.stringify({ disk: { usage: 50 } }))
+check(partialIo.disk.readMb === null && partialIo.disk.writeMb === null,
+  "an unread disk rate is null, not a number")
+check(partialIo.disk.usage === 50, "a lone disk usage still survives")
+const noIo = sandbox.parseStats(JSON.stringify({ cpu: { usage: 5 } }))
+check(!("disk" in noIo) && !("net" in noIo), "a missing block leaves no disk or net object")
+const nullIo = sandbox.parseStats(JSON.stringify({ disk: null, net: "x" }))
+check(!("disk" in nullIo) && !("net" in nullIo), "a non-object block is not mistaken for one")
+
 check(sandbox.fraction(50, 100) === 0.5, "fraction is value over max")
 check(sandbox.fraction(null, 100) === 0, "a missing figure fills nothing")
 check(sandbox.level(95, 80, 90) === 2 && sandbox.level(85, 80, 90) === 1 && sandbox.level(50, 80, 90) === 0,

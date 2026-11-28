@@ -8,14 +8,18 @@
 #   ec-command fanfull-on | fanfull-off        fan full speed
 #   ec-command aou-on | aou-off                USB power on the right side while off
 #   ec-command oc-on | oc-off                  GPU clock offsets (NVML)
-#   ec-command auto-on | auto-off              automatic mode by temperature
+#   ec-command winlock-on | winlock-off        Windows-key lock
+#   ec-command kbdled-on | kbdled-off          keyboard light always on / 30 s
+#   ec-command light-on | light-off            lighting brightness, all zones
+#   ec-command light-refresh                   read the four zones back
 
 set -euo pipefail
 
 name=${1:-}
 case $name in
   mode-1 | mode-2 | mode-3 | fanfull-on | fanfull-off | aou-on | aou-off | \
-    oc-on | oc-off) ;;
+    oc-on | oc-off | winlock-on | winlock-off | kbdled-on | kbdled-off | \
+    light-on | light-off | light-refresh) ;;
   *)
     echo "ec-command: unknown command '${name}'" >&2
     exit 2
