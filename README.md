@@ -2,58 +2,58 @@
 
 An Omarchy shell bar widget for the machine itself: CPU and GPU usage and
 temperature in the bar, and the rest of the picture — fan speed, video memory,
-power draw, load average, memory, disk I/O, network throughput, the vendor
-control center and keyboard lighting — in the panel behind it.
+power draw, load average, memory, disk I/O, network throughput, the process
+table, the vendor control center and keyboard lighting — in the panel behind it.
 
-The panel is paged into eight tabs — 处理器 / 显卡 / 内存 / 磁盘 / 网络 / 键盘 /
-电源 / 控制 (CPU / GPU / Memory / Disk / Network / Keyboard / Power / Control in
-English) — two rows of four, so one page fits a laptop screen instead of one
-long scroll.
+The panel is paged into eleven tabs — 概览 / 处理器 / 显卡 / 内存 / 磁盘 / 网络 /
+进程 / 键盘 / 电源 / 控制 / 设置 (Overview / CPU / GPU / Memory / Disk / Network /
+Processes / Keyboard / Power / Control / Settings in English) — six per row, so
+one page fits a laptop screen instead of one long scroll.
 
 ```
 CPU 12% 61°   GPU 45% 49°      ← the bar
 ```
 
 ```
-System status                                           12%   ← click the bar
+Hasee HBE6S 控制中心                                     ← click the bar
 ───────────────────────────────────────────────────────────────
-处理器  显卡  内存  磁盘
-网络    键盘  电源  控制
+概览   处理器  显卡   内存   磁盘   网络
+进程   键盘    电源   控制   设置
 ───────────────────────────────────────────────────────────────
-处理器
-Usage                                    12%              ▓▓▓░░░░░░
-Temperature                              61 °C            ▓▓▓▓▓▓░░░
-Load average                          1.50  1.20  1.00
-Threads                                  32
-───────────────────────────────────────────────────────────────
-Graphics            NVIDIA GeForce RTX 4060 Laptop GPU
-Usage                                    45%              ▓▓▓▓░░░░░
-Temperature                              49 °C            ▓▓▓▓░░░░░
-Video memory                         2226 / 8188 MB      ▓░░░░░░░░
-Power draw                              7.5 W
+概览
+CPU                                      12%  61°          ▓▓▓░░░░░░
+Graphics                                 45%  49°          ▓▓▓▓░░░░░
+Memory                             41% · 12.8 / 31.2 GB     ▓▓▓▓░░░░░
+Root                               41% · 188.4 / 476.9 GB  ▓▓▓▓░░░░░
+Read / Write                        1.8 / 0.4 MB/s
+Down / Up                           312.5 / 44.0 KB/s
+Battery                             Discharging · 76%
 ───────────────────────────────────────────────────────────────
 Fan
-Fan 1                              1450 rpm · auto
-Fan 2                               980 rpm · auto
+CPU fan                            1450 转/分 · auto
+GPU fan                             980 转/分 · auto
 ```
 
 | Tab | Page |
 |---|---|
-| 处理器 / CPU | CPU usage, temperature, load, threads, package power, frequency, power limits and turbo state; the fan rows |
+| 概览 / Overview | CPU, GPU, memory and root-filesystem meters, aggregate read / write, network down / up, battery state, and the fan rows with the fan-reader install / uninstall button |
+| 处理器 / CPU | CPU usage, temperature, load, threads, package power, frequency, power limits and turbo state; a per-core bar chart (one bar per logical CPU, 0–100 %, peak shown beside the label), fed by `cpu.perCore` |
 | 显卡 / GPU | the card's name, usage, temperature, VRAM and power draw |
-| 内存 / Memory | memory usage, and used / total GB when the kernel reports them |
-| 磁盘 / Disk | root filesystem usage (percent, used / total GB) and read / write throughput |
+| 内存 / Memory | memory usage meter, plus available, cached and swap |
+| 磁盘 / Disk | root filesystem meter, aggregate read / write, one row per physical drive (its own read / write rate and size), and one row per real filesystem (mount point, usage, used / total) |
 | 网络 / Network | download / upload throughput and the busiest interface |
+| 进程 / Processes | the top twelve processes by instantaneous CPU (kernel threads excluded — they have no argv and cannot be signalled), each row with name, CPU %, resident memory in MB, PID and an 结束 / End button that runs `proc-kill` |
 | 键盘 / Keyboard | keyboard lighting: zone (keyboard, logo, left side, right side), eight effects, three brightness steps, six colours plus off, the Win-key-lock and keyboard-light-always-on switches, a blocked-controller notice, and a button to read the zones back |
 | 电源 / Power | battery charge, state, discharge rate, health, cycles |
 | 控制 / Control | thermal modes, fan full speed, charge-while-off (AOU), GPU overclock, power source; display modes and screen off |
+| 设置 / Settings | refresh interval (1 / 2 / 3 / 5 / 10 s) and what the bar shows (usage + temperature / usage only / temperature only, with separate CPU and GPU toggles) |
 
 ## Using it
 
-- Left click opens the panel; click a tab to page it. Opening the panel, or the
-  keyboard tab, also asks the bridge to read the current lighting zones — every
-  read there is a report to the keyboard controller, so it is never polled in
-  the background.
+- Left click opens the panel; click a tab to page it. Selecting the keyboard
+  tab (or its read button) asks the bridge for the current lighting zones —
+  every read there is a report to the keyboard controller, so it is never
+  polled in the background.
 - Right click refreshes now. `r` refreshes from the keyboard, Escape closes, Tab
   moves to the next panel in the same bar section.
 - The card is 430 px wide and as tall as the screen allows; when the content of
@@ -66,17 +66,21 @@ Fan 2                               980 rpm · auto
 
 ## Settings
 
-Both live in the widget's entry in `~/.config/omarchy/shell.json` (or the
-Settings app's bar widget page):
+All four live in the widget's entry in `~/.config/omarchy/shell.json` (or the
+Settings app's bar widget page). The Settings page writes them through the
+shell API, so a click there takes effect at once:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `refreshIntervalSec` | `3` | Poll interval, 1–60 s. |
+| `refreshIntervalSec` | `3` | Poll interval, 1–60 s; the panel offers 1 / 2 / 3 / 5 / 10 s. |
 | `barFigures` | `both` | `both`, `usage`, or `temperature`. The panel always shows everything. |
+| `barShowCpu` | `true` | Show the CPU group in the bar. |
+| `barShowGpu` | `true` | Show the GPU group in the bar. |
 
 ```bash
 omarchy bar set zsh.system-monitor refreshIntervalSec 5
 omarchy bar set zsh.system-monitor barFigures temperature
+omarchy bar set zsh.system-monitor barShowGpu false
 ```
 
 ## What it reads
@@ -92,26 +96,47 @@ bar poll is slower than the panel's.
 | CPU temperature | `coretemp` / `k10temp` / `zenpower` / `cpu_thermal` `temp1_input`, else the hottest non-storage hwmon chip |
 | GPU | `nvidia-smi` (usage, temp, fan %, power, VRAM); AMD via `gpu_busy_percent` in sysfs; a name-only section for anything else |
 | Fan | the fastest `fan*_input` in `/sys/class/hwmon`, else the ThinkPad ACPI fan, else both embedded-controller fans (below) |
-| Memory | `/proc/meminfo` |
+| Memory | `/proc/meminfo` — usage, available, cached, and swap |
 | Load | `/proc/loadavg` |
-| Disk | `/proc/diskstats` sector counters for whole drives (`nvme*n*`, `sd*`, `vd*`, `mmcblk*`) over the poll interval, plus `df -P -BM /` for the root filesystem's use percentage and sizes |
+| Disk | `/proc/diskstats` sector counters for whole drives (`nvme*n*`, `sd*`, `vd*`, `mmcblk*`) over the poll interval, one row per drive; `df -P` and `/proc/mounts` for the root filesystem and one row per real filesystem |
 | Network | `/proc/net/dev` byte counters summed over non-virtual interfaces, over the poll interval; the busiest one is reported as the interface |
+| Processes | one pass over `/proc/<pid>/stat`, `statm` / `status` for every pid; CPU is the jiffy delta over the poll interval, and the table shows the busiest dozen |
 
 A figure the machine cannot report is `null`, and the widget omits that row, so
-`nvidia-smi` answering `N/A` for fan speed never becomes a number. That holds
-for the two newer top-level objects too — each field is nullable on its own:
+`nvidia-smi` answering `N/A` for fan speed never becomes a number. Every block
+and every field is nullable on its own:
 
 ```json
-"disk": { "readMb": 1.8, "writeMb": 0.4, "usage": 41, "usedGb": 188.4, "totalGb": 476.9 },
-"net":  { "rxKb": 312.5, "txKb": 44.0, "iface": "wlan0" }
+"memory": { "usage": 41.2, "usedGb": 12.8, "totalGb": 31.2,
+            "availableGb": 18.4, "cachedGb": 9.6,
+            "swapTotalGb": 8.0, "swapUsedGb": 0.2, "swapUsage": 2.5 },
+"disk": { "readMb": 1.8, "writeMb": 0.4, "usage": 41, "usedGb": 188.4, "totalGb": 476.9,
+          "drives": [ { "name": "nvme0n1", "readMb": 1.8, "writeMb": 0.4, "sizeGb": 476.9 } ],
+          "mounts": [ { "mount": "/", "device": "/dev/nvme0n1p2", "fstype": "ext4",
+                        "usage": 41, "usedGb": 188.4, "totalGb": 476.9 } ] },
+"net":   { "rxKb": 312.5, "txKb": 44.0, "iface": "wlan0" },
+"procs": [ { "pid": 4242, "name": "firefox", "cpu": 12.4, "memMb": 812.0, "memPct": 2.6 } ]
 ```
 
-Disk and network rates are deltas against the previous poll, whose counters live
-in `$XDG_RUNTIME_DIR/zsh.system-monitor/disk.rate` and `net.rate`; a cold or stale
-cache costs one extra 250 ms sample instead of a missing row. `disk.usage` is the
-root filesystem, and `net.iface` is empty when no physical interface carried
-traffic. Read/write are MB/s, and the panel prints network rates in KB/s, or in
-MB/s once the figure passes 1024 KB/s.
+Disk and network rates are deltas against the previous poll; the counters (and
+the process-table jiffies) live in the widget's per-user runtime directory under
+`$XDG_RUNTIME_DIR`, and a cold or stale cache costs one extra 250 ms sample
+instead of a missing row. `disk.usage` is the root filesystem, and `net.iface`
+is empty when no physical interface carried traffic. Read/write are MB/s, and
+the panel prints network rates in KB/s, or in MB/s once the figure passes
+1024 KB/s.
+
+The collection is read-only: `sysstat` only reads `/proc`, `/sys` and runs `df`;
+nothing it does changes the machine.
+
+### Ending a process
+
+The 结束 / End button on the Processes page runs `proc-kill`, never a signal sent
+straight from QML. It sends `SIGTERM` and escalates to `SIGKILL` only if the
+process is still there after about three seconds. It refuses PID 1, kernel
+threads (they have no command line to read) and any process owned by another
+user, and it exits non-zero with a message the panel can show instead of leaving
+a half-done kill.
 
 ## EC bridge: fan speeds and the vendor control center
 
@@ -145,7 +170,7 @@ sudo ~/.config/omarchy/plugins/zsh.system-monitor/install-fan-reader
 
 | Path | Mode | Purpose |
 |---|---|---|
-| `/usr/local/libexec/zsh-system-monitor/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of sixteen actions, plus validated lighting requests |
+| `/usr/local/libexec/zsh-system-monitor/ec-bridge` | root 0755 | reads the state every 1.5 s and performs a fixed table of sixteen action names — nine hardware actions on the EC mailbox plus seven keyboard-lighting commands — and validated lighting requests |
 | `/etc/systemd/system/zsh-system-monitor-fan.service` | root 0644 | runs it, restarts if it dies |
 | `/run/zsh-system-monitor/state` | 0644 | the JSON the widget reads (fan, mode, power, switches, GPU offsets, lighting zones, `blocked` / `disabled`) |
 | /run/user/\*/zsh-system-monitor/cmd | user 0700 | inbox: most actions are a **file name** (`mode-2`, `fanfull-on`, …); lighting values arrive as `light.json` |
@@ -154,7 +179,7 @@ Design notes:
 
 - **No sudoers rule, no password at click time.** Actions travel as file names
   from a user-owned inbox into a fixed lookup table — no content is parsed, no
-  shell is involved, so the root daemon can only ever do those sixteen things.
+  shell is involved, so the root daemon can only ever do those sixteen actions.
   Lighting is the one content-carrying request: `light.json` is validated field
   by field and range by range before any value reaches the controller, and a
   request outside those ranges is dropped.
@@ -201,9 +226,9 @@ Only four reports exist in the code, and nothing else can be sent:
 The rails around them:
 
 - One report at a time, at least **0.4 s** apart, and never retried.
-- Zones are read only on demand — when the panel opens, when the keyboard tab is
-  clicked, when the read button is pressed, and once right after a set — never on
-  a timer. Every read is also a report.
+- Zones are read only on demand — when the keyboard tab is selected, when the
+  read button is pressed, and once right after a set — never on a timer. Every
+  read is also a report.
 - The first `OSError`, missing device, or missing reply **latches the interface
   for the life of the process**. The bridge stops writing for good and publishes
   `lighting.blocked` (a short reason string, `null` when healthy) next to
@@ -283,8 +308,8 @@ than as a huge number.
 
 Until the bridge is installed, the panel says the tachometer lives in the EC and
 offers the installer, instead of claiming the machine has no fan sensor. The
-fan section and the control-center section both carry the install / remove
-button, and the same actions are available over IPC:
+fan rows on the Overview page carry the install / remove button, and the same
+actions are available over IPC:
 
 ```bash
 omarchy-shell zsh.system-monitor installReader       # install the bridge
@@ -325,21 +350,24 @@ the bridge re-validates every field and range before sending a report.
 ## Tests
 
 ```bash
-./sysstat --self-test      # injected GPU records, EC fixtures, bridge state, ec-command, markup
-node test/model.js         # payload validation, roles, control-center and lighting fields, markup
-python3 ec-bridge --self-test   # port and HID protocols, the whitelist, report pacing, retired reports, light-request validation, published JSON
+./sysstat --self-test        # injected GPU records, EC fixtures, bridge state, ec-command, disk / network / process samples, markup
+node test/model.js           # payload validation, nullability, roles, control-center, lighting, disk / memory / process rows, markup
+python3 ec-bridge --self-test    # port and HID protocols, the whitelist, report pacing, retired reports, light-request validation, published JSON
+test/proc-kill.sh            # SIGTERM → SIGKILL, the PID 1 / kernel-thread / other-user refusals, and --check
 ```
 
 The bridge's self-test swaps the port layer for a fake, so the protocol is
-covered without root and without touching the real EC.
+covered without root and without touching the real EC. `test/proc-kill.sh` runs
+against processes it starts itself and cleans them up, so it needs no root
+either.
 
 ## Notes
 
 - A GPU model name comes from the machine, so it goes through `Model.plain()`
   before any `Text` or tooltip sees it, and every text sink in the panel is
   `Text.PlainText`.
-- The widget itself needs no privilege: the files it writes are the CPU, disk
-  and network counter caches under `$XDG_RUNTIME_DIR`, plus file names in your
-  own inbox. Hardware changes only happen through the root bridge's fixed table
-  (EC mailbox, NVML offsets), the keyboard controller's four permitted reports,
-  or Omarchy's own night light.
+- The widget itself needs no privilege: the files it writes are the CPU, disk,
+  network and process-table counter caches under `$XDG_RUNTIME_DIR`, plus file
+  names in your own inbox. Hardware changes only happen through the root
+  bridge's fixed table (EC mailbox, NVML offsets), the keyboard controller's
+  four permitted reports, or Omarchy's own night light.

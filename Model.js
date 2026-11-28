@@ -26,6 +26,108 @@ function num(value, min, max) {
   return n
 }
 
+// A whole number inside [min, max], or null. A pid or a count is not a
+// measurement, so a fractional or out-of-range value is dropped rather than
+// rounded into something that looks real.
+function intIn(value, min, max) {
+  var n = typeof value === "number" ? value : parseFloat(value)
+  if (!isFinite(n) || Math.floor(n) !== n) return null
+  if (n < min || n > max) return null
+  return n
+}
+
+// The disks behind the aggregate rate: one row per whole drive.
+function readDrives(drives) {
+  var out = []
+  if (!Array.isArray(drives)) return out
+  for (var i = 0; i < drives.length && out.length < 4; i++) {
+    var d = drives[i]
+    if (!d || typeof d !== "object") continue
+    var name = plain(d.name).slice(0, 32)
+    if (!name) continue
+    out.push({
+      name: name,
+      readMb: num(d.readMb, 0, 1e7),
+      writeMb: num(d.writeMb, 0, 1e7),
+      sizeGb: num(d.sizeGb, 0, 1e6)
+    })
+  }
+  return out
+}
+
+// The mounted filesystems the disk page lists, one row per device as the
+// collector already deduped them. A mount point is a path from the machine, so
+// it goes through plain() before any Text or tooltip sees it.
+function readMounts(mounts) {
+  var out = []
+  if (!Array.isArray(mounts)) return out
+  for (var i = 0; i < mounts.length && out.length < 4; i++) {
+    var m = mounts[i]
+    if (!m || typeof m !== "object") continue
+    var mount = plain(m.mount).slice(0, 96)
+    if (!mount) continue
+    out.push({
+      mount: mount,
+      device: plain(m.device).slice(0, 96),
+      fstype: plain(m.fstype).slice(0, 24),
+      usage: num(m.usage, 0, 100),
+      usedGb: num(m.usedGb, 0, 1e6),
+      totalGb: num(m.totalGb, 0, 1e6)
+    })
+  }
+  return out
+}
+
+// The process page: the busiest processes, by instantaneous CPU. Wrong numbers
+// become null and a pid that cannot exist drops the row; names come out of the
+// machine and lose their markup like a GPU name does. The collector already
+// sorts and caps, so this repeats both defensively: a panel must never draw an
+// unsorted list or a 2000-row one if a collector changes shape.
+function readProcs(procs, cores) {
+  var out = []
+  if (!Array.isArray(procs)) return out
+  // Percent of one core, so a busy machine can exceed 100; the cap keeps a
+  // counter jump from drawing a bar with no meaning.
+  var cap = typeof cores === "number" && cores > 0 ? cores * 100 : 100 * 1024
+  for (var i = 0; i < procs.length; i++) {
+    var p = procs[i]
+    if (!p || typeof p !== "object") continue
+    var pid = intIn(p.pid, 1, 4194304)
+    if (pid === null) continue
+    out.push({
+      pid: pid,
+      name: plain(p.name),
+      cpu: num(p.cpu, 0, cap),
+      memMb: num(p.memMb, 0, 1e7),
+      memPct: num(p.memPct, 0, 100)
+    })
+  }
+  out.sort(function (a, b) {
+    var x = a.cpu === null ? -1 : a.cpu
+    var y = b.cpu === null ? -1 : b.cpu
+    return y - x
+  })
+  return out.slice(0, 12)
+}
+
+// One bar per logical CPU on the CPU page. The collector caps and orders the
+// list, and this repeats both: an index that cannot exist drops the row, an
+// impossible usage becomes null rather than a plausible-looking bar, and the
+// list never grows past 64 entries however the machine reports its cores.
+function readCores(list) {
+  var out = []
+  if (!Array.isArray(list)) return out
+  for (var i = 0; i < list.length && out.length < 64; i++) {
+    var c = list[i]
+    if (!c || typeof c !== "object") continue
+    var index = intIn(c.index, 0, 63)
+    if (index === null) continue
+    out.push({ index: index, usage: num(c.usage, 0, 100) })
+  }
+  out.sort(function (a, b) { return a.index - b.index })
+  return out.slice(0, 64)
+}
+
 function fraction(value, max) {
   var n = num(value, 0, max)
   if (n === null || max <= 0) return 0
@@ -107,7 +209,8 @@ function parseStats(raw) {
     ec: null,
     battery: null,
     display: null,
-    memory: null
+    memory: null,
+    procs: []
   }
 
   var cpu = data.cpu
@@ -122,6 +225,9 @@ function parseStats(raw) {
     out.cpu.pl2 = num(cpu.pl2, 0, 2000)
     out.cpu.maxPerfPct = num(cpu.maxPerfPct, 1, 100)
     out.cpu.noTurbo = cpu.noTurbo === 1 ? true : (cpu.noTurbo === 0 ? false : null)
+    // Absent when the machine could not report core counters, so a page draws
+    // no chart rather than sixty-four empty bars.
+    if (Array.isArray(cpu.perCore)) out.cpu.perCore = readCores(cpu.perCore)
     out.cpu.epp = typeof cpu.epp === "string" && /^[a-z_]{4,24}$/.test(cpu.epp) ? cpu.epp : ""
     if (Array.isArray(cpu.load)) {
       for (var i = 0; i < Math.min(cpu.load.length, 3); i++) {
@@ -204,7 +310,13 @@ function parseStats(raw) {
       out.memory = {
         usage: usage,
         usedGb: num(memory.usedGb, 0, 1e6),
-        totalGb: num(memory.totalGb, 0, 1e6)
+        totalGb: num(memory.totalGb, 0, 1e6),
+        availableGb: num(memory.availableGb, 0, 1e6),
+        cachedGb: num(memory.cachedGb, 0, 1e6),
+        buffersGb: num(memory.buffersGb, 0, 1e6),
+        swapTotalGb: num(memory.swapTotalGb, 0, 1e6),
+        swapUsedGb: num(memory.swapUsedGb, 0, 1e6),
+        swapUsage: num(memory.swapUsage, 0, 100)
       }
     }
   }
@@ -216,7 +328,9 @@ function parseStats(raw) {
       writeMb: num(disk.writeMb, 0, 1e7),
       usage: num(disk.usage, 0, 100),
       usedGb: num(disk.usedGb, 0, 1e6),
-      totalGb: num(disk.totalGb, 0, 1e6)
+      totalGb: num(disk.totalGb, 0, 1e6),
+      drives: readDrives(disk.drives),
+      mounts: readMounts(disk.mounts)
     }
   }
 
@@ -228,6 +342,10 @@ function parseStats(raw) {
       iface: plain(net.iface).slice(0, 24)
     }
   }
+
+  // The process list is always an array, so a page can iterate it without a
+  // null check, and the CPU cap uses the core count above.
+  out.procs = readProcs(data.procs, out.cpu.cores)
 
   return out
 }

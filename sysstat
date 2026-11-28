@@ -2,21 +2,44 @@
 
 # One poll of machine state for the zsh.system-monitor bar widget, printed as
 # JSON: CPU usage and temperature, GPU usage/temperature/power/VRAM, fan speed,
-# and memory. Every probe is best-effort, so a figure this machine cannot
+# memory, disk and network rates, the disks and mounts behind them, and the
+# busiest processes. Every probe is best-effort, so a figure this machine cannot
 # report becomes null and the widget leaves that row out instead of drawing a
 # fake zero.
 #
-# CPU usage needs two samples, so the previous /proc/stat counters live in a
-# per-user state file. The first poll of a session takes a short sample of its
-# own instead of making the bar wait a whole interval for a number.
+# CPU, disk, network and per-process figures need two samples, so the previous
+# counters live in per-user state files. The first poll of a session takes a
+# short sample of its own instead of making the bar wait a whole interval for a
+# number, and a poll that lands right behind another one reuses the rate that
+# one stored rather than dividing by a near-zero interval.
 #
 # The widget polls this script, so the work it does per run matters: everything
-# here reads sysfs or /proc, except nvidia-smi, which is bounded by timeout.
+# here reads sysfs or /proc, except nvidia-smi, which is bounded by timeout, and
+# `df` for the mounts. The process table is one awk pass over /proc/<pid>/*.
 
 set -uo pipefail
 
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/zsh.system-monitor-$(id -u)"
 state_file="$state_dir/cpu.stat"
+
+# The collectors read /proc and sysfs directly. Every path they read can be
+# pointed at a fixture instead, which is how the self-test exercises the parsing
+# and the two-sample maths without touching this machine. The defaults stay the
+# real paths.
+diskstat_file=${SYSSTAT_DISKSTATS:-/proc/diskstats}
+proc_stat=${SYSSTAT_PROC_STAT:-/proc/stat}
+sysblock_dir=${SYSSTAT_SYSBLOCK:-/sys/block}
+mounts_file=${SYSSTAT_PROC_MOUNTS:-/proc/mounts}
+meminfo_file=${SYSSTAT_MEMINFO:-/proc/meminfo}
+proc_root=${SYSSTAT_PROC_ROOT:-/proc}
+# The clock a collector stamps its sample with. Each collector takes it once, so
+# the timestamp it stores is the one its own delta was divided by, and a second
+# sample taken 250 ms later really is 250 ms later. SYSSTAT_NOW_NS pins it, which
+# is what makes the self-test's CPU arithmetic exact.
+now_pin=${SYSSTAT_NOW_NS:-}
+stamp_now() {
+  if [[ -n $now_pin ]]; then printf '%s' "$now_pin"; else date +%s%N; fi
+}
 
 # Machines that keep the fan tachometer in the embedded controller (Hasee and
 # other Uniwill boards) have no hwmon fan at all, and EC RAM is root-only. This
@@ -78,6 +101,19 @@ plain() {
   printf '%s' "$text"
 }
 
+# A filesystem path, device name or process name inside a JSON string. plain()
+# above is for hardware names and keeps only printable characters, which in a
+# UTF-8 locale would drop a Chinese mount point; here only the bytes that would
+# break the string or the JSON are removed, so /run/media/zsh/本地磁盘 survives
+# exactly as the kernel reports it.
+json_str() {
+  local text=${1:-}
+  text=${text//\"/}
+  text=${text//\\/}
+  text=$(printf '%s' "$text" | tr -d '[:cntrl:]' | cut -c1-160)
+  printf '%s' "$text"
+}
+
 milli_c() { # millidegrees -> whole degrees, or nothing
   local v=${1:-}
   [[ $v =~ ^-?[0-9]+$ ]] || return 1
@@ -90,38 +126,137 @@ milli_c() { # millidegrees -> whole degrees, or nothing
 
 # ---------------------------------------------------------------------- CPU
 
-read_cpu_ticks() { # prints "idle total"
-  local user nice system idle iowait irq softirq steal
-  read -r _ user nice system idle iowait irq softirq steal _ < /proc/stat 2>/dev/null || return 1
-  [[ -n ${idle:-} && -n ${steal:-} ]] || return 1
-  printf '%s %s' \
-    $(( idle + iowait )) \
-    $(( user + nice + system + idle + iowait + irq + softirq + steal ))
+# One read of /proc/stat gives the aggregate line and one line per logical core:
+#   "<index> <idle> <total>", the aggregate with "-" for its index.
+# idle is idle+iowait; total is the fields that count, and the guest fields are
+# left out because user already includes them, exactly as the bar figure has
+# always been computed.
+cpu_ticks() {
+  awk '
+    $1 ~ /^cpu[0-9]*$/ {
+      idx = substr($1, 4)
+      if (idx == "") idx = "-"
+      else if (idx + 0 >= 64) next
+      idle = $5 + $6
+      total = 0
+      for (i = 2; i <= NF && i <= 9; i++) total += $i
+      printf "%s %d %d\n", idx, idle, total
+    }' "$proc_stat" 2>/dev/null
 }
 
-cpu_usage() {
-  local prev="" now pidle ptotal nidle ntotal didle dtotal
-  now=$(read_cpu_ticks) || return 1
-  [[ -r $state_file ]] && prev=$(<"$state_file")
-  if [[ -z $prev ]]; then
-    sleep 0.15
-    prev=$now
-    now=$(read_cpu_ticks) || return 1
-  fi
+# A sample younger than this still describes the present well enough that a
+# second poll of the same moment should report it instead of dividing by a
+# few milliseconds.
+cpu_reusable() { # cache-file, now
+  local cache=$1 now=$2 pt pa pb pu
+  [[ -r $cache ]] || return 1
+  read -r pt pa pb pu < "$cache" 2>/dev/null || return 1
+  [[ $pt =~ ^[0-9]+$ && $pa =~ ^[0-9]+$ && $pb =~ ^[0-9]+$ ]] || return 1
+  [[ $pu =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  local dt=$(( now - pt ))
+  (( dt >= 0 && dt < 250000000 ))
+}
+
+# The cache holds the sample that produced the figures it also holds, so a poll
+# that lands right behind another one hands the stored numbers back instead of
+# inventing a rate from a near-zero interval. One file, one line per core, in the
+# per-uid state dir: it is rewritten whole on every real sample, so it never
+# grows, and a core that goes offline stops being listed.
+cpu_rates() { # "usage<sep>perCoreJson"
+  local cache prev cur fresh out reuse=0 now
   mkdir -p "$state_dir" 2>/dev/null
-  printf '%s\n' "$now" > "$state_file" 2>/dev/null
-  pidle=${prev%% *}
-  ptotal=${prev##* }
-  nidle=${now%% *}
-  ntotal=${now##* }
-  [[ $pidle =~ ^[0-9]+$ && $ptotal =~ ^[0-9]+$ ]] || return 1
-  [[ $nidle =~ ^[0-9]+$ && $ntotal =~ ^[0-9]+$ ]] || return 1
-  didle=$(( nidle - pidle ))
-  dtotal=$(( ntotal - ptotal ))
-  (( dtotal > 0 )) || return 1
-  (( didle < 0 )) && didle=0
-  (( didle > dtotal )) && didle=$dtotal
-  awk -v d="$didle" -v t="$dtotal" 'BEGIN { printf "%.1f", 100 * (t - d) / t }'
+  cache=$state_file
+  prev=$cache
+  [[ -r $prev ]] || prev=/dev/null
+  now=$(stamp_now)
+  if cpu_reusable "$cache" "$now"; then reuse=1; fi
+  cur=$(mktemp "$state_dir/cpu.XXXXXX" 2>/dev/null) || return 1
+  cpu_ticks > "$cur" 2>/dev/null || { rm -f "$cur"; return 1; }
+  fresh=$(mktemp "$state_dir/cpu.XXXXXX" 2>/dev/null) || { rm -f "$cur"; return 1; }
+  out=$(awk -v sep="$sep" -v now="$now" -v prevfile="$prev" -v newfile="$fresh" -v reuse="$reuse" '
+    function pct(didle, dtot) {
+      if (dtot <= 0) return ""
+      if (didle < 0) didle = 0
+      if (didle > dtot) didle = dtot
+      return sprintf("%.1f", 100 * (dtot - didle) / dtot)
+    }
+    # The stored sample: the aggregate counters and rate on line one, then the
+    # counters and rate per core.
+    FILENAME == prevfile {
+      if (FNR == 1) {
+        pt = $1 + 0; pai = $2 + 0; pat = $3 + 0; pau = $4
+        have = 1
+        next
+      }
+      if ($1 !~ /^[0-9]+$/ || $1 + 0 >= 64) next
+      ci[$1] = $2 + 0; ct[$1] = $3 + 0; cu[$1] = $4
+      if ($1 + 0 > maxi) maxi = $1 + 0
+      next
+    }
+    FNR == 1 && $1 == "-" { nai = $2 + 0; nat = $3 + 0; have_now = 1; next }
+    $1 ~ /^[0-9]+$/ { ni[$1] = $2 + 0; nt[$1] = $3 + 0; if ($1 + 0 > maxn) maxn = $1 + 0 }
+    END {
+      if (!have_now) { printf "%s%s[]", "", sep; exit }
+      # A poll that found a fresh cache reports what that cache holds and leaves
+      # the file alone.
+      if (reuse == "1") {
+        printf "%s%s[", pau, sep
+        n = 0
+        for (i = 0; i <= maxi; i++) {
+          if (!(i in cu)) continue
+          printf "%s{\"index\":%d,\"usage\":%s}", (n ? "," : ""), i, (cu[i] == "" ? "null" : cu[i])
+          if (++n >= 64) break
+        }
+        printf "]"
+        exit
+      }
+      dt = (now - pt) / 1e9
+      ready = have && dt > 0.1 && dt < 60 && nat >= pat
+      au = ready ? pct(nai - pai, nat - pat) : ""
+      printf "%s%s[", au, sep
+      n = 0
+      for (i = 0; i <= maxn; i++) {
+        if (!(i in nt)) continue
+        u = ""
+        if (ready && (i in ct) && nt[i] >= ct[i]) u = pct(ni[i] - ci[i], nt[i] - ct[i])
+        else if ((i in cu)) u = cu[i]
+        printf "%s{\"index\":%d,\"usage\":%s}", (n ? "," : ""), i, (u == "" ? "null" : u)
+        if (++n >= 64) break
+      }
+      printf "]"
+      # The new sample: the timestamp, the aggregate counters and the rate they
+      # produced, then the same per core.
+      printf "%s %d %d %s\n", now, nai, nat, au > newfile
+      n = 0
+      for (i = 0; i <= maxn; i++) {
+        if (!(i in nt)) continue
+        u = ""
+        if (ready && (i in ct) && nt[i] >= ct[i]) u = pct(ni[i] - ci[i], nt[i] - ct[i])
+        printf "%d %d %d %s\n", i, ni[i], nt[i], u > newfile
+        if (++n >= 64) break
+      }
+    }
+  ' "$prev" "$cur" 2>/dev/null)
+  if (( reuse == 0 )); then
+    mv -f "$fresh" "$cache" 2>/dev/null || rm -f "$fresh"
+  else
+    rm -f "$fresh"
+  fi
+  rm -f "$cur"
+  printf '%s' "$out"
+}
+
+cpu_usage() { # "usage<sep>perCoreJson"
+  local out first
+  out=$(cpu_rates)
+  first=${out%%"$sep"*}
+  if [[ ! $first =~ ^[0-9] ]]; then
+    # No usable previous sample: take a short one of its own rather than making
+    # the bar wait a whole interval for a number.
+    sleep 0.15
+    out=$(cpu_rates)
+  fi
+  printf '%s' "$out"
 }
 
 # The package sensor is temp1_input on the CPU driver chips. A laptop sometimes
@@ -497,85 +632,328 @@ display_json() {
 
 # ------------------------------------------------------------------- memory
 
-mem_probe() { # "usage<sep>usedGb<sep>totalGb"
+# One read of /proc/meminfo, in the field order the payload uses:
+#   usage usedGb totalGb availableGb cachedGb buffersGb
+#   swapTotalGb swapUsedGb swapUsage
+# The first three are the figures the bar has always shown and are computed
+# exactly as before (used = total - available); the rest are what the memory
+# page needs. cachedGb is Cached plus SReclaimable, which is what `free` calls
+# cache, and buffersGb is kept separate because that is the difference worth
+# showing. An empty field becomes null in the payload.
+mem_probe() {
   awk -v sep="$sep" '
     /^MemTotal:/ { total = $2 }
+    /^MemFree:/ { freemem = $2 }
     /^MemAvailable:/ { avail = $2 }
+    /^Buffers:/ { buffers = $2 }
+    /^Cached:/ { cached = $2 }
+    /^SReclaimable:/ { reclaimable = $2 }
+    /^SwapTotal:/ { sw_total = $2 }
+    /^SwapFree:/ { sw_free = $2 }
     END {
-      if (total > 0 && avail > 0) {
-        used = total - avail
-        printf "%.1f%s%.1f%s%.1f", used * 100 / total, sep, used / 1048576, sep, total / 1048576
+      if (total > 0) {
+        # MemAvailable is the kernel own estimate; a kernel without it gets the
+        # free + cache arithmetic its documentation describes.
+        if (avail == "") avail = freemem + cached + buffers
+        if (avail != "") {
+          used = total - avail
+          if (used < 0) used = 0
+          printf "%.1f%s%.1f%s%.1f%s%.1f%s%.1f%s%.1f", used * 100 / total, sep, \
+            used / 1048576, sep, total / 1048576, sep, avail / 1048576, sep, \
+            (cached + reclaimable) / 1048576, sep, (buffers + 0) / 1048576
+          if (sw_total == "") {
+            printf "%s%s%s", sep, sep, sep
+          } else {
+            # A machine with no swap reports 0/0, which is a real reading: the
+            # three fields are 0.0 rather than null.
+            if (sw_total > 0) {
+              sw = sprintf("%.1f%s%.1f%s%.1f", sw_total / 1048576, sep, \
+                (sw_total - sw_free) / 1048576, sep, (sw_total - sw_free) * 100 / sw_total)
+            } else {
+              sw = sprintf("0.0%s0.0%s0.0", sep, sep)
+            }
+            printf "%s%s", sep, sw
+          }
+          printf "\n"
+        }
       }
-    }' /proc/meminfo 2>/dev/null
+    }' "$meminfo_file" 2>/dev/null
 }
 
 # ---------------------------------------------------------------------- rates
 # Read/write and network rates need two samples. The counters from the previous
 # poll live in a runtime file, so a normal poll costs nothing extra; a cold or
 # stale cache takes one more 250 ms sample and reports the rate for it.
+#
+# More than one sysstat runs at a time on this machine (the bar polls every
+# interval, an open panel twice as often), so a cache can be only 50 ms old when
+# a poll reads it. Dividing by that interval would give a wild rate, and a
+# placeholder for a rate it already knows. The cache therefore carries the rate
+# computed with the counters, and a poll that finds it younger than 200 ms hands
+# that rate back untouched instead of resampling and rewriting: two polls of the
+# same moment then agree instead of fighting over the file.
 rate_dir() {
   local dir=${XDG_RUNTIME_DIR:-/tmp/zsh-system-monitor-$(id -u)}
   mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$dir"
 }
 
+# Young enough that the rate stored with it is still the current reading, and
+# both stored rates are numbers.
+rate_reusable() { # cache-file, now
+  local cache=$1 now=$2 pt pa pb pra prb
+  [[ -r $cache ]] || return 1
+  read -r pt pa pb pra prb < "$cache" 2>/dev/null || return 1
+  [[ $pt =~ ^[0-9]+$ && $pa =~ ^[0-9]+$ && $pb =~ ^[0-9]+$ ]] || return 1
+  [[ $pra =~ ^-?[0-9]+([.][0-9]+)?$ && $prb =~ ^-?[0-9]+([.][0-9]+)?$ ]] || return 1
+  local dt=$(( now - pt ))
+  (( dt >= 0 && dt < 200000000 ))
+}
+
 # rate_probe <name> <counterA> <counterB> <divisor> -> "a<sep>b"
-# Also stores the counters for the next poll. Empty output means "no rate yet".
+# Also stores the counters and the rate for the next poll. Empty output means
+# "no rate yet".
 rate_probe() {
-  local name=$1 a=$2 b=$3 divisor=$4 dir cache now prev_t prev_a prev_b dt out=""
+  local name=$1 a=$2 b=$3 divisor=$4 dir cache now prev_t prev_a prev_b prev_ra prev_rb dt out=""
   dir=$(rate_dir) || return 1
   cache=$dir/$name.rate
-  now=$(date +%s%N)
+  now=$(stamp_now)
   if [[ -r $cache ]]; then
-    IFS=' ' read -r prev_t prev_a prev_b <"$cache" 2>/dev/null || true
-    if [[ -n ${prev_t:-} && -n ${prev_a:-} && -n ${prev_b:-} ]] \
-      && (( a >= prev_a && b >= prev_b )); then
-      dt=$((now - prev_t))
-      if (( dt > 100000000 && dt < 60000000000 )); then
-        out=$(awk -v da=$((a - prev_a)) -v db=$((b - prev_b)) -v dt=$dt \
-          -v div="$divisor" -v sep="$sep" \
-          'BEGIN { printf "%.1f%s%.1f", da / dt * 1e9 / div, sep, db / dt * 1e9 / div }')
-      fi
+    read -r prev_t prev_a prev_b prev_ra prev_rb < "$cache" 2>/dev/null || true
+  fi
+  if rate_reusable "$cache" "$now"; then
+    printf '%s%s%s' "$prev_ra" "$sep" "$prev_rb"
+    return 0
+  fi
+  if [[ -n ${prev_t:-} && -n ${prev_a:-} && -n ${prev_b:-} ]] \
+    && [[ $prev_t =~ ^[0-9]+$ && $prev_a =~ ^[0-9]+$ && $prev_b =~ ^[0-9]+$ ]] \
+    && (( a >= prev_a && b >= prev_b )); then
+    dt=$(( now - prev_t ))
+    if (( dt > 100000000 && dt < 60000000000 )); then
+      out=$(awk -v da=$((a - prev_a)) -v db=$((b - prev_b)) -v dt=$dt \
+        -v div="$divisor" -v sep="$sep" \
+        'BEGIN { printf "%.1f%s%.1f", da / dt * 1e9 / div, sep, db / dt * 1e9 / div }')
     fi
   fi
-  printf '%s %s %s\n' "$now" "$a" "$b" >"$cache" 2>/dev/null || true
+  if [[ -n $out ]]; then
+    printf '%s %s %s %s\n' "$now" "$a" "$b" "${out//"$sep"/ }" > "$cache" 2>/dev/null || true
+  else
+    printf '%s %s %s\n' "$now" "$a" "$b" > "$cache" 2>/dev/null || true
+  fi
   printf '%s' "$out"
 }
 
 # ----------------------------------------------------------------------- disk
-disk_counters() { # "sectorsRead<sep>sectorsWritten", whole drives only
-  awk -v sep="$sep" \
-    '$3 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|mmcblk[0-9]+)$/ { r += $6; w += $10 }\
-     END { printf "%d%s%d", r + 0, sep, w + 0 }' /proc/diskstats 2>/dev/null
+
+# diskstats counters are in 512-byte sectors, so MB/s is sectors per second over
+# 2048. (The aggregate used to divide by 1048576 instead, which made every rate
+# about five hundred times too small: a 768 MB/s write read as 1.5.)
+sectors_per_mb=2048
+
+# Whole drives only: a partition's counters are already inside its drive's, and
+# a mapper device (dm-0) repeats its backing disk's, so counting either would
+# double the aggregate. A whole drive that has no size in sysfs is not one this
+# machine can report and is left out of the drive list.
+
+disk_counters() { # "sectorsRead sectorsWritten", whole drives only
+  awk '$3 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|mmcblk[0-9]+)$/ { r += $6; w += $10 }
+       END { printf "%d %d", r + 0, w + 0 }' "$diskstat_file" 2>/dev/null
 }
 
-disk_mb() { # "readMb<sep>writeMb"
-  local counters r w out
-  counters=$(disk_counters)
-  IFS=$sep read -r r w <<<"$counters"
-  out=$(rate_probe disk "${r:-0}" "${w:-0}" 1048576)
-  if [[ -z $out ]]; then
+disk_drive_counters() { # "name sectorsRead sectorsWritten" per whole drive, by name
+  awk '$3 ~ /^(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|mmcblk[0-9]+)$/ { print $3, $6 + 0, $10 + 0 }' \
+    "$diskstat_file" 2>/dev/null | LC_ALL=C sort
+}
+
+# One sample, which is also the cache format: the timestamp and the aggregate
+# counters, then a line per drive. Nothing here is space-containing, so the file
+# stays plain text a person can read.
+disk_sample() { # now
+  local agg
+  agg=$(disk_counters)
+  [[ -n $agg ]] || return 1
+  printf '%s %s\n' "$1" "$agg"
+  disk_drive_counters
+}
+
+# A cache written by the previous version (one line, counters only) still yields
+# the aggregate; the drives then have no previous sample and report null until
+# the next poll.
+disk_rates() { # "readMb<sep>writeMb", then "name<sep>readMb<sep>writeMb" per drive
+  local dir cache prev cur fresh out reuse=0 now
+  dir=$(rate_dir) || return 1
+  cache=$dir/disk.rate
+  prev=$cache
+  [[ -r $prev ]] || prev=/dev/null
+  now=$(stamp_now)
+  if rate_reusable "$cache" "$now"; then reuse=1; fi
+  cur=$(mktemp "$dir/disk.XXXXXX" 2>/dev/null) || return 1
+  disk_sample "$now" > "$cur" 2>/dev/null || { rm -f "$cur"; return 1; }
+  fresh=$(mktemp "$dir/disk.XXXXXX" 2>/dev/null) || { rm -f "$cur"; return 1; }
+  out=$(awk -v sep="$sep" -v now="$now" -v prevfile="$prev" -v newfile="$fresh" \
+    -v div="$sectors_per_mb" -v reuse="$reuse" '
+    FILENAME == prevfile {
+      if (FNR == 1) { pt = $1 + 0; pa = $2 + 0; pb = $3 + 0; pra = $4; prb = $5; have = 1; next }
+      pr[$1] = $2 + 0; pw[$1] = $3 + 0; prr[$1] = $4; prw[$1] = $5
+      next
+    }
+    FNR == 1 {
+      # A poll that found a fresh cache hands the stored rate back, and leaves
+      # the cache alone: the interval between two polls of the same moment is
+      # not a measurement.
+      if (reuse == "1") { printf "%s%s%s\n", pra, sep, prb; next }
+      dt = (now - pt) / 1e9
+      ready = have && dt > 0.1 && dt < 60 && $2 + 0 >= pa && $3 + 0 >= pb
+      ra = rb = ""
+      if (ready) {
+        ra = sprintf("%.1f", ($2 - pa) / dt / div)
+        rb = sprintf("%.1f", ($3 - pb) / dt / div)
+        printf "%s%s%s\n", ra, sep, rb
+      } else {
+        printf "%s%s%s\n", "", sep, ""
+      }
+      # The cache carries the counters and the rate they produced, so a poll
+      # 30 ms from now has something true to report.
+      printf "%s %s %s %s %s\n", $1, $2, $3, ra, rb > newfile
+      next
+    }
+    reuse == "1" { printf "%s%s%s%s%s\n", $1, sep, prr[$1], sep, prw[$1]; next }
+    ready && ($1 in pr) && $2 + 0 >= pr[$1] && $3 + 0 >= pw[$1] {
+      ra = sprintf("%.1f", ($2 - pr[$1]) / dt / div)
+      rb = sprintf("%.1f", ($3 - pw[$1]) / dt / div)
+      printf "%s%s%s%s%s\n", $1, sep, ra, sep, rb
+      printf "%s %s %s %s %s\n", $1, $2, $3, ra, rb > newfile
+      next
+    }
+    {
+      printf "%s%s%s%s%s\n", $1, sep, "", sep, ""
+      printf "%s %s %s \n", $1, $2, $3 > newfile
+    }
+  ' "$prev" "$cur" 2>/dev/null)
+  if (( reuse == 0 )); then
+    mv -f "$fresh" "$cache" 2>/dev/null || rm -f "$fresh"
+  else
+    rm -f "$fresh"
+  fi
+  rm -f "$cur"
+  printf '%s' "$out"
+}
+
+# A poll in a fresh session has no previous sample, so it takes a short one of
+# its own instead of making the panel wait a whole interval for a rate.
+disk_rates_ready() {
+  local out first
+  out=$(disk_rates)
+  first=${out%%"$sep"*}
+  if [[ ! $first =~ ^[0-9] ]]; then
     sleep 0.25
-    counters=$(disk_counters)
-    IFS=$sep read -r r w <<<"$counters"
-    out=$(rate_probe disk "${r:-0}" "${w:-0}" 1048576)
+    out=$(disk_rates)
   fi
   printf '%s' "$out"
 }
 
+# df -P -B1M, or the fixture the self-test injects: either the text itself or a
+# file holding it.
+df_text() {
+  if [[ -n ${SYSSTAT_MOUNTS+x} ]]; then
+    if [[ -f ${SYSSTAT_MOUNTS:-} ]]; then cat -- "$SYSSTAT_MOUNTS"
+    else printf '%s\n' "${SYSSTAT_MOUNTS:-}"
+    fi
+    return 0
+  fi
+  df -P -B1M 2>/dev/null
+}
+
+# One row per real filesystem, deduped to its shortest mount point, root first
+# and then the busiest:
+#   "device<sep>mount<sep>fstype<sep>usage<sep>usedGb<sep>totalGb"
+# df itself does not name the filesystem type, so /proc/mounts is read alongside
+# it, keyed by mount point. That table is also where tmpfs and the rest of the
+# pseudo filesystems are recognised even when df prints them.
+mount_rows() {
+  local mtab=$mounts_file
+  [[ -r $mtab ]] || mtab=/dev/null
+  df_text | awk -v sep="$sep" -v mtab="$mtab" '
+    # A mount point in /proc/mounts escapes its space as \040 and keeps every
+    # other byte as it is, so a Chinese mount point arrives intact.
+    FILENAME == mtab {
+      mp = $2; fs = $3
+      gsub(/\\040/, " ", mp)
+      gsub(/\\011/, "\t", mp)
+      gsub(/\\134/, "\\", mp)
+      fstype[mp] = fs
+      next
+    }
+    # The header is in the reader locale, so it is skipped by position, not by
+    # wording: a data row has a filesystem and six fields.
+    FNR == 1 { next }
+    NF < 6 { next }
+    {
+      dev = $1
+      mp = $6
+      for (i = 7; i <= NF; i++) mp = mp " " $i
+      if (mp == "") next
+      if (dev ~ /^\/dev\/loop/) next
+      f = fstype[mp]
+      if (f == "") f = "-"
+      # Pseudo filesystems are not storage: tmpfs lives in RAM, efivarfs and
+      # squashfs are firmware or images, the rest are kernel interfaces.
+      if (f ~ /^(tmpfs|devtmpfs|efivarfs|squashfs|overlay|autofs|proc|sysfs|cgroup[0-9]*|devpts|securityfs|debugfs|tracefs|fusectl|configfs|bpf|pstore|hugetlbfs|mqueue|ramfs|nsfs|binfmt_misc|rpc_pipefs|selinuxfs|fuse\..*)$/) next
+      # The same net for a row the mount table here does not explain.
+      if (f == "-" && dev ~ /^(tmpfs|devtmpfs|none|proc|sysfs|cgroup[0-9]*|overlay|autofs|efivarfs|bpf|udev|shm|ramfs|devpts|hugetlbfs|mqueue)$/) next
+      usage = $5
+      gsub("%", "", usage)
+      if (usage !~ /^[0-9]+$/) next
+      if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) next
+      used = $3 / 1024; total = $2 / 1024
+      # One row per device: a bind mount repeats the same filesystem, and the
+      # shortest mount point is the one a person means (/ over /var/log).
+      if (!(dev in best) || length(mp) < length(best[dev])) {
+        best[dev] = mp
+        row[dev] = sprintf("%d%s%d%s%s%s%s%s%s%s%.1f%s%.1f", (mp == "/" ? 0 : 1), sep, usage, sep, dev, sep, mp, sep, f, sep, used, sep, total)
+      }
+    }
+    END { for (d in row) print row[d] }
+  ' "$mtab" - | LC_ALL=C sort -t "$sep" -k1,1n -k2,2nr | head -n 4
+}
+
 disk_json() {
-  local rates rm wm fs usage used total
-  rates=$(disk_mb)
-  if [[ -n $rates ]]; then
-    IFS=$sep read -r rm wm <<<"$rates"
-  fi
-  fs=$(df -P -BM / 2>/dev/null | awk -v sep="$sep" \
-    'NR == 2 { gsub("%", "", $5); printf "%d%s%.1f%s%.1f", $5, sep, $3 / 1024, sep, $2 / 1024 }')
-  if [[ -n $fs ]]; then
-    IFS=$sep read -r usage used total <<<"$fs"
-  fi
-  printf '{"readMb":%s,"writeMb":%s,"usage":%s,"usedGb":%s,"totalGb":%s}' \
+  local rates first rest name r w size tenths sizefmt rm wm
+  local drives="" n=0 m=0 rank musage dev mp fstype mused mtotal
+  local mounts="" usage="" used="" total="" root_type=""
+  rates=$(disk_rates_ready)
+  first=${rates%%$'\n'*}
+  rest=""
+  [[ $rates == *$'\n'* ]] && rest=${rates#*$'\n'}
+  [[ -n $first ]] && IFS=$sep read -r rm wm <<<"$first"
+  while IFS=$sep read -r name r w; do
+    [[ -n $name ]] || continue
+    (( n < 4 )) || break
+    [[ -r $sysblock_dir/$name/size ]] || continue
+    size=$(<"$sysblock_dir/$name/size")
+    [[ $size =~ ^[0-9]+$ ]] || continue
+    # Sectors to GiB with one place, in integer arithmetic: no subprocess per
+    # drive, and a 2 TB disk stays well inside 64 bits.
+    tenths=$(( size * 5120 / 1073741824 ))
+    sizefmt="$(( tenths / 10 )).$(( tenths % 10 ))"
+    drives=$drives${drives:+,}$(printf '{"name":"%s","readMb":%s,"writeMb":%s,"sizeGb":%s}' \
+      "$(json_str "$name")" "$(json_num "$r")" "$(json_num "$w")" "$sizefmt")
+    n=$(( n + 1 ))
+  done <<<"$rest"
+  while IFS=$sep read -r rank musage dev mp fstype mused mtotal; do
+    [[ -n $dev ]] || continue
+    (( m < 4 )) || break
+    if [[ $mp == / ]]; then
+      usage=$musage; used=$mused; total=$mtotal; root_type=$fstype
+    fi
+    mounts=$mounts${mounts:+,}$(printf '{"mount":"%s","device":"%s","fstype":"%s","usage":%s,"usedGb":%s,"totalGb":%s}' \
+      "$(json_str "$mp")" "$(json_str "$dev")" "$(json_str "$fstype")" \
+      "$(json_num "$musage")" "$(json_num "$mused")" "$(json_num "$mtotal")")
+    m=$(( m + 1 ))
+  done <<<"$(mount_rows)"
+  printf '{"readMb":%s,"writeMb":%s,"usage":%s,"usedGb":%s,"totalGb":%s,"drives":[%s],"mounts":[%s]}' \
     "$(json_num "${rm:-}")" "$(json_num "${wm:-}")" \
-    "$(json_num "${usage:-}")" "$(json_num "${used:-}")" "$(json_num "${total:-}")"
+    "$(json_num "${usage:-}")" "$(json_num "${used:-}")" "$(json_num "${total:-}")" \
+    "$drives" "$mounts"
 }
 
 # --------------------------------------------------------------------- network
@@ -618,6 +996,137 @@ net_json() {
   iface=$(printf '%s' "${iface:-}" | tr -cd 'A-Za-z0-9_.:-' | cut -c1-24)
   printf '{"rxKb":%s,"txKb":%s,"iface":"%s"}' \
     "$(json_num "${rk:-}")" "$(json_num "${tk:-}")" "$(plain "$iface")"
+}
+
+# -------------------------------------------------------------------- procs
+
+# The process page: one line per process, instantaneous CPU, resident memory,
+# and what it is called. ps would report a lifetime average and needs a process
+# of its own; this reads /proc/<pid>/stat and /proc/<pid>/statm for every pid in
+# one awk pass, and keeps the previous jiffy totals in a cache beside the rate
+# files so the CPU figure is the delta over the poll interval.
+#
+# Kernel threads have no cmdline and their comm may carry brackets; they are
+# kept, since a kernel thread can be busy and hiding it would misreport the
+# machine. Their memory is real too. A process seen for the first time (or one
+# whose starttime changed, which means the pid was reused) contributes 0 this
+# round rather than an invented figure.
+proc_stats() { # "pid<sep>cpu<sep>memMb<sep>memPct<sep>name", caches the new sample
+  local dir cache prev cur out pages hz total_kb cap now
+  local -a statm_files=() status_files=() stat_files=()
+  local d
+  dir=$(rate_dir) || return 1
+  cache=$dir/procs.stat
+  prev=$cache
+  [[ -r $prev ]] || prev=/dev/null
+  pages=${SYSSTAT_PAGESIZE:-}
+  [[ $pages =~ ^[0-9]+$ ]] || pages=$(getconf PAGESIZE 2>/dev/null)
+  [[ $pages =~ ^[0-9]+$ ]] || pages=4096
+  hz=${SYSSTAT_CLK_TCK:-}
+  [[ $hz =~ ^[0-9]+$ ]] || hz=$(getconf CLK_TCK 2>/dev/null)
+  [[ $hz =~ ^[0-9]+$ ]] || hz=100
+  total_kb=$(awk '/^MemTotal:/ { print $2 }' "$meminfo_file" 2>/dev/null)
+  [[ $total_kb =~ ^[0-9]+$ ]] || total_kb=0
+  # Percent of one core can exceed 100 on a machine with several; the cap keeps
+  # a counter jump (a suspended machine, a driver bug) from drawing a bar that
+  # has no meaning.
+  cap=0
+  if [[ ${proc_cores:-} =~ ^[0-9]+$ ]]; then cap=$(( proc_cores * 100 )); fi
+  for d in "$proc_root"/[0-9]*; do
+    [[ -d $d && -e $d/stat ]] || continue
+    # Kernel threads have no argv and cannot be signalled; listing the kworkers
+    # would bury the processes the page exists for. A fixture without a cmdline
+    # file is not a kernel thread, so only an existing-but-empty one is skipped.
+    if [[ -e $d/cmdline ]]; then
+      read -r -d '' _ < "$d/cmdline" 2>/dev/null || continue
+    fi
+    stat_files+=("$d/stat")
+    # statm is the cheap resident-size read; status carries the same figure for
+    # a process this user cannot statm (hidepid, or a different uid).
+    if [[ -e $d/statm ]]; then statm_files+=("$d/statm")
+    elif [[ -e $d/status ]]; then status_files+=("$d/status")
+    fi
+  done
+  (( ${#stat_files[@]} > 0 )) || return 1
+  cur=$(mktemp "$dir/procs.XXXXXX" 2>/dev/null) || return 1
+  now=$(stamp_now)
+  # The first line of the cache is the sample's timestamp; the awk pass appends
+  # one line per live pid, which is what prunes the cache: a process that has
+  # gone is simply not written again.
+  printf '%s\n' "$now" > "$cur" 2>/dev/null || { rm -f "$cur"; return 1; }
+  out=$(awk -v sep="$sep" -v now="$now" -v hz="$hz" -v page="$pages" \
+    -v total="$total_kb" -v cap="$cap" -v prevfile="$prev" -v newfile="$cur" '
+    function pid_of(path,   p, n) {
+      n = split(path, p, "/")
+      return p[n - 1]
+    }
+    FILENAME == prevfile {
+      if (FNR == 1) { pt = $1 + 0; next }
+      prest[$1] = $2
+      pjif[$1] = $3 + 0
+      pcp[$1] = $4 + 0
+      next
+    }
+    FILENAME ~ /\/statm$/ { rss[pid_of(FILENAME)] = $2 + 0; next }
+    FILENAME ~ /\/status$/ {
+      if ($1 == "VmRSS:") rss[pid_of(FILENAME)] = $2 + 0
+      next
+    }
+    FILENAME ~ /\/stat$/ {
+      p = pid_of(FILENAME)
+      if (p !~ /^[0-9]+$/) next
+      line = $0
+      # The comm field is parenthesised and may itself hold spaces and
+      # parentheses, so the fields after it start at the last ")".
+      at = 0
+      for (i = length(line); i > 0; i--) if (substr(line, i, 1) == ")") { at = i; break }
+      op = index(line, "(")
+      if (at <= op) next
+      comm = substr(line, op + 1, at - op - 1)
+      gsub(sep, " ", comm)
+      n = split(substr(line, at + 2), f, " ")
+      # f[1] is field 3 (state), so utime (14) is f[12], stime (15) is f[13],
+      # threads (20) is f[18] and starttime (22) is f[20].
+      if (n < 20) next
+      jif = f[12] + f[13]
+      starttime = f[20]
+      itime = (now - pt) / 1e9
+      cpu = 0
+      if (pt > 0 && (p in pjif) && prest[p] == starttime) {
+        # Several instances poll at once, so a cache written 40 ms ago would
+        # make every delta meaningless: reuse the figure of that sample instead.
+        if (itime <= 0.25) {
+          cpu = pcp[p]
+        } else {
+          d = jif - pjif[p]
+          if (d < 0) d = 0
+          cpu = d / (itime * hz) * 100
+        }
+      }
+      if (cap > 0 && cpu > cap) cpu = cap
+      mem = (p in rss) ? sprintf("%.1f", rss[p] * page / 1048576) : ""
+      pct = ((p in rss) && total > 0) ? sprintf("%.1f", rss[p] * page * 100 / (total * 1024)) : ""
+      printf "%d%s%.1f%s%s%s%s%s%s\n", p, sep, cpu, sep, mem, sep, pct, sep, comm
+      printf "%d %s %d %.1f\n", p, starttime, jif, cpu >> newfile
+    }
+  ' "$prev" "${statm_files[@]}" "${status_files[@]}" "${stat_files[@]}" 2>/dev/null)
+  mv -f "$cur" "$cache" 2>/dev/null || rm -f "$cur"
+  printf '%s' "$out"
+}
+
+procs_json() { # cores, as the CPU cap needs them
+  local out rows="" count=0 pid cpu mem pct name
+  proc_cores=$1
+  out=$(proc_stats) || { printf '[]'; return 0; }
+  while IFS=$sep read -r pid cpu mem pct name; do
+    [[ $pid =~ ^[0-9]+$ ]] || continue
+    (( count < 12 )) || break
+    rows=$rows${rows:+,}$(printf '{"pid":%s,"name":"%s","cpu":%s,"memMb":%s,"memPct":%s}' \
+      "$pid" "$(json_str "$(plain "$name")")" "$(json_num "$cpu")" \
+      "$(json_num "$mem")" "$(json_num "$pct")")
+    count=$(( count + 1 ))
+  done <<<"$(printf '%s\n' "$out" | LC_ALL=C sort -t "$sep" -s -k2,2nr -k3,3nr | head -n 12)"
+  printf '[%s]' "$rows"
 }
 
 # ------------------------------------------------------------------ self-test
@@ -851,6 +1360,230 @@ JSON
   assert "$out" '.cpu.usage != null and .cpu.usage >= 0 and .cpu.usage <= 100' \
     "the stored counters did not produce a usage figure"
 
+  # ------------------------------------------------ disks, mounts and pages
+
+  # The data layer behind the four new panel pages, run entirely on fixtures:
+  # a diskstats file with whole drives, partitions, a mapper device, a RAM disk
+  # and a drive with no sysfs size; a df in the reader locale; a mount table; a
+  # meminfo with swap in use; a fake /proc with thirteen processes; and a clock
+  # pinned to exactly two seconds after the seeded cache. That last part is what
+  # makes the per-process and per-drive arithmetic exact rather than approximate.
+  local page_now page_past race_past pid i
+  page_now=$(date +%s%N)
+  page_past=$(( page_now - 2000000000 ))
+
+  mkdir -p "$tmp/sysblock/nvme0n1" "$tmp/sysblock/nvme1n1" "$tmp/sysblock/sda"
+  printf '%s\n' 1953525168 > "$tmp/sysblock/nvme0n1/size"
+  printf '%s\n' 2000409264 > "$tmp/sysblock/nvme1n1/size"
+  printf '%s\n' 1000215216 > "$tmp/sysblock/sda/size"
+  cat > "$tmp/diskstats" <<'STATS'
+   8       0 sda 1000 0 2048 0 1000 0 4096 0 0 0 0
+   8       1 sda1 100 0 2048 0 100 0 4096 0 0 0 0
+ 259       0 nvme0n1 1000 0 2097152 0 1000 0 4194304 0 0 0 0
+ 259       1 nvme0n1p1 100 0 2048 0 100 0 4096 0 0 0 0
+ 259       2 nvme1n1 100 0 1024 0 100 0 2048 0 0 0 0
+ 253       0 dm-0 100 0 4096 0 100 0 4096 0 0 0 0
+ 252       0 zram0 75 0 2848 0 1 0 8 0 0 0 0
+   8      32 sdz 100 0 1024 0 100 0 2048 0 0 0 0
+STATS
+
+  # The header is in the reader's own language on this machine, which is the
+  # point: the parser must skip it by position, not by wording.
+  cat > "$tmp/df.txt" <<'DF'
+文件系统 1048576的块 已用 可用 容量 挂载点
+/dev     15844      0 15844   0% /dev
+run      15941      3 15939   1% /run
+efivarfs      1      1     1  67% /sys/firmware/efi/efivars
+/dev/mapper/root 951803 146162 803025  16% /
+tmpfs    15941     99 15843   1% /dev/shm
+/dev/mapper/root 951803 146162 803025  16% /home
+/dev/mapper/root 951803 146162 803025  16% /var/cache/pacman/pkg
+/dev/mapper/root 951803 146162 803025  16% /var/log
+/dev/nvme0n1p1 2044 270 1775 14% /boot
+/dev/nvme1n1p1 976761 440140 536622  46% /run/media/zsh/本地磁盘
+/dev/loop0 1000 10 990 1% /var/lib/snapd/snap/core
+none      1      0     1   0% /run/credentials/systemd-journald.service
+DF
+
+  cat > "$tmp/mounts.txt" <<'MTAB'
+proc /proc proc rw 0 0
+sys /sys sysfs rw 0 0
+dev /dev devtmpfs rw 0 0
+run /run tmpfs rw 0 0
+efivarfs /sys/firmware/efi/efivars efivarfs rw 0 0
+/dev/mapper/root / btrfs rw,relatime 0 0
+/dev/mapper/root /home btrfs rw,relatime 0 0
+/dev/mapper/root /var/cache/pacman/pkg btrfs rw,relatime 0 0
+/dev/mapper/root /var/log btrfs rw,relatime 0 0
+/dev/nvme0n1p1 /boot vfat rw,relatime 0 0
+/dev/nvme1n1p1 /run/media/zsh/本地磁盘 ntfs3 rw 0 0
+tmpfs /dev/shm tmpfs rw 0 0
+/dev/loop0 /var/lib/snapd/snap/core squashfs ro 0 0
+none /run/credentials/systemd-journald.service tmpfs ro 0 0
+MTAB
+
+  cat > "$tmp/meminfo" <<'MEM'
+MemTotal:       32645968 kB
+MemFree:        14984616 kB
+MemAvailable:   21510368 kB
+Buffers:           58820 kB
+Cached:          8134048 kB
+SReclaimable:    1607520 kB
+SwapTotal:       8388608 kB
+SwapFree:        4194304 kB
+MEM
+
+  
+  # Thirteen processes. pid 100 has markup and a parenthesis in its name and
+  # 200 jiffies over the two seconds, so it must come out at exactly 100%.
+  # pid 200 is a reused pid (its starttime moved) and pid 300 is new, so both
+  # report 0; pid 400 is the thirteenth and falls off the twelve-row cap.
+  mkstat() { # dir pid comm utime stime starttime
+    printf '%s (%s) S 1 1 1 0 -1 4194560 0 0 0 0 %s %s 0 0 20 0 1 0 %s 1000000 100 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 0 0 0 0 0 0\n' \
+      "$2" "$3" "$4" "$5" "$6" > "$1/stat"
+    printf '%s 250 100 1 0 100 0\n' "$2" > "$1/statm"
+  }
+  mkdir -p "$tmp/procx"
+  mkdir -p "$tmp/procx/100"; mkstat "$tmp/procx/100" 100 'foo) <b>bar</b>' 1200 0 1000000
+  mkdir -p "$tmp/procx/200"; mkstat "$tmp/procx/200" 200 reused 5000 0 2000999
+  mkdir -p "$tmp/procx/300"; mkstat "$tmp/procx/300" 300 newcomer 900 0 3000000
+  mkdir -p "$tmp/procx/400"; mkstat "$tmp/procx/400" 400 late 10 0 4000000
+  i=0
+  for pid in 1010 1011 1012 1013 1014 1015 1016 1017 1018; do
+    mkdir -p "$tmp/procx/$pid"
+    mkstat "$tmp/procx/$pid" "$pid" "p$pid" $(( 190 - i * 20 )) 0 $(( pid * 10 ))
+    i=$(( i + 1 ))
+  done
+
+  mkdir -p "$tmp/pages"
+  # A cache two seconds old, with no rate yet stored: the poll has to compute.
+  printf '%s 0 0\n' "$page_past" > "$tmp/pages/disk.rate"
+  for pid in nvme0n1 nvme1n1 sda sdz; do
+    printf '%s 0 0\n' "$pid" >> "$tmp/pages/disk.rate"
+  done
+  printf '%s\n' "$page_past" > "$tmp/pages/procs.stat"
+  printf '100 1000000 1000\n200 2000000 5000\n' >> "$tmp/pages/procs.stat"
+  for pid in 1010 1011 1012 1013 1014 1015 1016 1017 1018; do
+    printf '%s %s 0\n' "$pid" $(( pid * 10 )) >> "$tmp/pages/procs.stat"
+  done
+
+  out=$(SYSSTAT_DISKSTATS="$tmp/diskstats" SYSSTAT_SYSBLOCK="$tmp/sysblock" \
+    SYSSTAT_MOUNTS="$tmp/df.txt" SYSSTAT_PROC_MOUNTS="$tmp/mounts.txt" \
+    SYSSTAT_MEMINFO="$tmp/meminfo" SYSSTAT_PROC_ROOT="$tmp/procx" \
+    SYSSTAT_CLK_TCK=100 SYSSTAT_NOW_NS="$page_now" \
+    XDG_RUNTIME_DIR="$tmp/pages" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    bash "$0") || fail "the fixture run exited non-zero"
+  assert "$out" '(.disk | type) == "object" and (.disk.drives | length) == 3' \
+    "the drive list did not hold the three whole drives"
+  assert "$out" '.disk.drives | map(.name) == ["nvme0n1","nvme1n1","sda"]' \
+    "the drive list is missing a drive, counted a partition, or was not sorted"
+  assert "$out" '.disk.drives[0].readMb == 512 and .disk.drives[0].writeMb == 1024' \
+    "the per-drive rate maths is wrong"
+  assert "$out" '.disk.drives | all(.sizeGb > 0)' "a drive has no size"
+  assert "$out" '.disk.drives[0].sizeGb == 931.5' "a drive size is misaligned"
+  assert "$out" '.disk.drives | all((.readMb | type) == "number" and (.writeMb | type) == "number")' \
+    "a per-drive rate is not a number"
+  assert "$out" '(.disk.readMb | type) == "number" and .disk.readMb > 500' \
+    "the aggregate disk rate does not cover the drives"
+  assert "$out" '.disk.mounts | length == 3' \
+    "a pseudo filesystem, a loop device or a duplicate mount survived"
+  assert "$out" '.disk.mounts[0].mount == "/" and .disk.mounts[0].device == "/dev/mapper/root"' \
+    "the root filesystem is not first"
+  assert "$out" '.disk.mounts[0].fstype == "btrfs" and .disk.mounts[0].usage == 16' \
+    "the root row is wrong"
+  assert "$out" '.disk.mounts[0].totalGb == 929.5 and .disk.mounts[0].usedGb == 142.7' \
+    "the root sizes are misaligned"
+  assert "$out" '[.disk.mounts[].fstype] | all(. != "tmpfs" and . != "efivarfs" and . != "squashfs" and . != "devtmpfs")' \
+    "a pseudo filesystem reached the mount list"
+  assert "$out" '.disk.mounts[1].mount == "/run/media/zsh/本地磁盘"' \
+    "the non-ASCII mount point did not survive"
+  assert "$out" '.disk.mounts[1].fstype == "ntfs3" and .disk.mounts[1].usage == 46' \
+    "the removable mount row is wrong"
+  assert "$out" '.disk.mounts[2].mount == "/boot" and .disk.mounts[2].fstype == "vfat"' \
+    "the boot row is wrong"
+  assert "$out" '[.disk.mounts[].device] | (length == (unique | length))' \
+    "a device was listed twice"
+  assert "$out" '[.disk.mounts[].mount] | index("/home") == null' \
+    "a bind mount of the root filesystem was kept"
+  assert "$out" '(.disk.usage | type) == "number" and .disk.usage == 16 and .disk.totalGb == 929.5' \
+    "the bar disk figures no longer come from the root filesystem"
+  assert "$out" '(.memory.availableGb | type) == "number" and .memory.availableGb > 0' \
+    "availableGb is missing"
+  assert "$out" '(.memory.cachedGb | type) == "number" and (.memory.buffersGb | type) == "number"' \
+    "cachedGb or buffersGb is missing"
+  assert "$out" '.memory.cachedGb == 9.3 and .memory.buffersGb == 0.1' \
+    "the cache and buffer figures are misaligned"
+  assert "$out" '(.memory.swapTotalGb | type) == "number" and .memory.swapTotalGb == 8' \
+    "swapTotalGb is missing"
+  assert "$out" '.memory.swapUsedGb == 4 and .memory.swapUsage == 50' \
+    "the swap figures are wrong"
+  assert "$out" '.procs | length == 12' "the process list is not capped at twelve"
+  assert "$out" '.procs[0].pid == 100 and .procs[0].cpu == 100' \
+    "the per-process CPU maths is wrong"
+  assert "$out" '.procs[0].name == "foo) bbar/b"' \
+    "a process name with markup or parentheses lost its text"
+  assert "$out" '[.procs[].cpu] == ([.procs[].cpu] | sort | reverse)' \
+    "the process list is not sorted by CPU"
+  assert "$out" '.procs | all((.pid | type) == "number" and (.cpu | type) == "number" and (.memMb | type) == "number" and (.memPct | type) == "number")' \
+    "a process figure is not a number"
+  assert "$out" '[.procs[].name] | all(test("[<>&\"\\\\\\\\]") | not)' \
+    "markup survived in a process name"
+  assert "$out" '[.procs[] | select(.pid == 200)][0].cpu == 0' \
+    "a reused pid inherited the old process's CPU"
+  assert "$out" '[.procs[] | select(.pid == 300)][0].cpu == 0' \
+    "a first-seen process should report 0, not vanish"
+  assert "$out" '[.procs[].pid] | index(400) == null' \
+    "the twelfth process should have pushed the thirteenth off the list"
+  assert "$out" '.ts > 0 and (.cpu | type) == "object" and (.memory | type) == "object"' \
+    "the payload lost its existing fields"
+  # The cache the run wrote must hold only the pids that are alive now.
+  [[ $(wc -l < "$tmp/pages/procs.stat") -eq 14 ]] \
+    || fail "the process cache has $(wc -l < "$tmp/pages/procs.stat") lines, not a timestamp plus thirteen"
+
+  # Two polls of the same moment, the way the bar and an open panel produce them.
+  # The first one computes the rate and stores it; the second one lands right
+  # behind it, and must hand the stored rate back untouched rather than divide by
+  # a 30 ms interval and report a wild figure of its own.
+  local first_rate second_rate before after
+  mkdir -p "$tmp/race"
+  race_now=$(date +%s%N)
+  race_past=$(( race_now - 2000000000 ))
+  {
+    printf '%s 0 0\n' "$race_past"
+    printf 'nvme0n1 0 0\n'
+    printf 'nvme1n1 0 0\n'
+    printf 'sda 0 0\n'
+    printf 'sdz 0 0\n'
+  } > "$tmp/race/disk.rate"
+  first_rate=$(SYSSTAT_DISKSTATS="$tmp/diskstats" SYSSTAT_SYSBLOCK="$tmp/sysblock" \
+    SYSSTAT_NOW_NS="$race_now" \
+    XDG_RUNTIME_DIR="$tmp/race" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    bash "$0" | jq -r '.disk.readMb')
+  before=$(cat "$tmp/race/disk.rate")
+  second_rate=$(SYSSTAT_DISKSTATS="$tmp/diskstats" SYSSTAT_SYSBLOCK="$tmp/sysblock" \
+    SYSSTAT_NOW_NS="$race_now" \
+    XDG_RUNTIME_DIR="$tmp/race" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    bash "$0" | jq -r '.disk.readMb')
+  after=$(cat "$tmp/race/disk.rate")
+  [[ $first_rate == 513.0 ]] || fail "the first of two close polls computed $first_rate, not 513.0"
+  [[ $second_rate == "$first_rate" ]] \
+    || fail "a poll right behind another reported $second_rate against $first_rate"
+  [[ $before == "$after" ]] || fail "a poll right behind another rewrote the rate cache"
+  # The same rule for the network rate, which has the same concurrency exposure.
+  mkdir -p "$tmp/race-net"
+  printf '%s 0 0\n' "$race_past" > "$tmp/race-net/net.rate"
+  first_rate=$(SYSSTAT_NOW_NS="$race_now" \
+    XDG_RUNTIME_DIR="$tmp/race-net" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    bash "$0" | jq -r '.net.rxKb')
+  before=$(cat "$tmp/race-net/net.rate")
+  second_rate=$(SYSSTAT_NOW_NS="$race_now" \
+    XDG_RUNTIME_DIR="$tmp/race-net" ZSH_EC_STATE="$tmp/none" ZSH_EC_PUBLISHED="$tmp/none" \
+    bash "$0" | jq -r '.net.rxKb')
+  after=$(cat "$tmp/race-net/net.rate")
+  [[ $first_rate == "$second_rate" ]] \
+    || fail "two close polls disagreed on the network rate: $first_rate against $second_rate"
+  [[ $before == "$after" ]] || fail "a poll right behind another rewrote the network rate cache"
+
   set +e
   XDG_RUNTIME_DIR="$tmp" bash "$0" --bogus >/dev/null 2>&1
   code=$?
@@ -871,12 +1604,13 @@ JSON
 # --------------------------------------------------------------------- main
 
 main() {
-  local usage temp load cores cpu_json gpu_json fan_json mem_json record
+  local usage per_core temp load cores cpu_json gpu_json fan_json mem_json record
   local package_w freq_cur freq_max pl1 pl2 no_turbo max_perf_pct epp
   local gvendor gname gutil gtemp gfan gpower gused gtotal
   local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
   local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
     ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp
+  local mavail mcached mbuffers mswaptotal mswapused mswapusage
 
   # The bridge state is read once here: the CPU envelope and the fans both
   # need it.
@@ -889,7 +1623,12 @@ main() {
       ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp <<<"$state_line"
   fi
 
+  # One record carries the bar figure and the per-core list, because both come
+  # from the same two reads of /proc/stat.
   usage=$(cpu_usage)
+  per_core=${usage#*"$sep"}
+  usage=${usage%%"$sep"*}
+  [[ $per_core == \[* ]] || per_core='[]'
   temp=$(cpu_temp)
   freq_cur=$(cpu_frequencies)
   freq_max=$(cpu_max_freq)
@@ -909,8 +1648,9 @@ main() {
   cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
   [[ $cores =~ ^[0-9]+$ ]] || cores=""
 
-  cpu_json=$(printf '{"usage":%s,"temp":%s,"load":[%s],"cores":%s,"power":%s,"freqCur":%s,"freqMax":%s,"pl1":%s,"pl2":%s,"noTurbo":%s,"maxPerfPct":%s,"epp":%s}' \
+  cpu_json=$(printf '{"usage":%s,"perCore":%s,"temp":%s,"load":[%s],"cores":%s,"power":%s,"freqCur":%s,"freqMax":%s,"pl1":%s,"pl2":%s,"noTurbo":%s,"maxPerfPct":%s,"epp":%s}' \
     "$(json_num "${usage:-}")" \
+    "$per_core" \
     "$(json_num "${temp:-}")" \
     "$(printf '%s' "${load:-}" | awk '{ printf "%s,%s,%s", ($1 == "" ? "null" : $1), ($2 == "" ? "null" : $2), ($3 == "" ? "null" : $3) }')" \
     "$(json_num "${cores:-}")" \
@@ -986,19 +1726,22 @@ main() {
   mem_json="null"
   record=$(mem_probe)
   if [[ -n $record ]]; then
-    IFS=$'\x1f' read -r musage mused mtotal <<<"$record"
-    mem_json=$(printf '{"usage":%s,"usedGb":%s,"totalGb":%s}' \
-      "$(json_num "${musage:-}")" "$(json_num "${mused:-}")" "$(json_num "${mtotal:-}")")
+    IFS=$sep read -r musage mused mtotal mavail mcached mbuffers mswaptotal mswapused mswapusage <<<"$record"
+    mem_json=$(printf '{"usage":%s,"usedGb":%s,"totalGb":%s,"availableGb":%s,"cachedGb":%s,"buffersGb":%s,"swapTotalGb":%s,"swapUsedGb":%s,"swapUsage":%s}' \
+      "$(json_num "${musage:-}")" "$(json_num "${mused:-}")" "$(json_num "${mtotal:-}")" \
+      "$(json_num "${mavail:-}")" "$(json_num "${mcached:-}")" "$(json_num "${mbuffers:-}")" \
+      "$(json_num "${mswaptotal:-}")" "$(json_num "${mswapused:-}")" "$(json_num "${mswapusage:-}")")
   fi
 
   disk_json=$(disk_json)
   net_json=$(net_json)
+  procs_json=$(procs_json "${cores:-}")
 
-  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"ts":%s}\n' \
+  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ts":%s}\n' \
     "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
     "$([[ $fan_json == null ]] && ec_fan_hint && echo true || echo false)" \
     "$ec_reader_ok" \
-    "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$(date +%s)"
+    "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$procs_json" "$(date +%s)"
 }
 
 # Only this line is the payload; a probe that printed a warning on stderr is

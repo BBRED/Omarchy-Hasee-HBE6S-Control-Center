@@ -221,10 +221,113 @@ const partialIo = sandbox.parseStats(JSON.stringify({ disk: { usage: 50 } }))
 check(partialIo.disk.readMb === null && partialIo.disk.writeMb === null,
   "an unread disk rate is null, not a number")
 check(partialIo.disk.usage === 50, "a lone disk usage still survives")
+check(partialIo.disk.drives.length === 0 && partialIo.disk.mounts.length === 0,
+  "a disk block with no lists yields empty ones, not null")
 const noIo = sandbox.parseStats(JSON.stringify({ cpu: { usage: 5 } }))
 check(!("disk" in noIo) && !("net" in noIo), "a missing block leaves no disk or net object")
 const nullIo = sandbox.parseStats(JSON.stringify({ disk: null, net: "x" }))
 check(!("disk" in nullIo) && !("net" in nullIo), "a non-object block is not mistaken for one")
+
+// ------------------------------------------------- disk page: drives/mounts
+
+const disks = sandbox.parseStats(JSON.stringify({
+  disk: {
+    readMb: 12.5, writeMb: 3.2, usage: 16, usedGb: 142.7, totalGb: 929.5,
+    drives: [
+      { name: "nvme0n1", readMb: 12.5, writeMb: 3.2, sizeGb: 931.5 },
+      { name: "<b>nvme1n1</b>", readMb: null, writeMb: "x", sizeGb: 953.8 },
+      { name: "sda", readMb: 0.1, writeMb: 0.2, sizeGb: -5 },
+      { name: "", readMb: 1, writeMb: 1, sizeGb: 1 },
+      { name: "sdb", readMb: 1, writeMb: 1, sizeGb: 1 },
+      { name: "sdc", readMb: 1, writeMb: 1, sizeGb: 1 }
+    ],
+    mounts: [
+      { mount: "/", device: "/dev/mapper/root", fstype: "btrfs", usage: 16, usedGb: 142.7, totalGb: 929.5 },
+      { mount: "/run/media/zsh/\u672c\u5730\u78c1\u76d8", device: "/dev/nvme1n1p1", fstype: "ntfs3", usage: 46, usedGb: 430.4, totalGb: 953.9 },
+      { mount: "/boot", device: "<i>/dev/nvme0n1p1</i>", fstype: "vfat", usage: 500, usedGb: -1, totalGb: "x" },
+      { mount: "/home", device: "/dev/mapper/root", fstype: "btrfs", usage: 16, usedGb: 1, totalGb: 2 },
+      { mount: "/var", device: "/dev/sdz1", fstype: "ext4", usage: 1, usedGb: 1, totalGb: 2 },
+      { mount: "", device: "/dev/sdy1", fstype: "ext4", usage: 1, usedGb: 1, totalGb: 2 },
+      { mount: "/x", device: "/dev/sdx1", fstype: "ext4", usage: 1, usedGb: 1, totalGb: 2 }
+    ]
+  }
+}))
+check(disks.disk.drives.length === 4, "the drive list is capped at four")
+check(disks.disk.drives[0].name === "nvme0n1" && disks.disk.drives[0].readMb === 12.5,
+  "a drive keeps its name and rate")
+check(disks.disk.drives[0].sizeGb === 931.5, "a drive keeps its size")
+check(disks.disk.drives[1].name === "bnvme1n1/b", "markup is stripped from a drive name")
+check(disks.disk.drives[1].readMb === null && disks.disk.drives[1].writeMb === null,
+  "an unread drive rate is null, not a number")
+check(disks.disk.drives[2].sizeGb === null, "an impossible drive size is null")
+check(disks.disk.drives[3].name === "sdb", "a nameless drive row is dropped, not the next one")
+check(disks.disk.mounts.length === 4, "the mount list is capped at four")
+check(disks.disk.mounts[0].mount === "/" && disks.disk.mounts[0].fstype === "btrfs",
+  "the root filesystem survives")
+check(disks.disk.mounts[1].mount === "/run/media/zsh/\u672c\u5730\u78c1\u76d8",
+  "a non-ASCII mount point survives")
+check(disks.disk.mounts[1].fstype === "ntfs3", "a mount keeps its filesystem type")
+check(disks.disk.mounts[2].device === "i/dev/nvme0n1p1/i", "markup is stripped from a device")
+check(disks.disk.mounts[2].usage === null && disks.disk.mounts[2].usedGb === null &&
+  disks.disk.mounts[2].totalGb === null, "impossible filesystem figures become null")
+const junkLists = sandbox.parseStats(JSON.stringify({ disk: { drives: "x", mounts: 5 } }))
+check(junkLists.disk.drives.length === 0 && junkLists.disk.mounts.length === 0,
+  "a non-array list yields an empty one")
+
+// ------------------------------------------------- memory page: the extras
+
+const memX = sandbox.parseStats(JSON.stringify({
+  memory: {
+    usage: 25.1, usedGb: 7.8, totalGb: 31.1, availableGb: 23.3,
+    cachedGb: 9.4, buffersGb: 0.2, swapTotalGb: 0, swapUsedGb: 0, swapUsage: 0
+  }
+}))
+check(memX.memory.usage === 25.1 && memX.memory.usedGb === 7.8 && memX.memory.totalGb === 31.1,
+  "the three old memory figures are unchanged")
+check(memX.memory.availableGb === 23.3 && memX.memory.cachedGb === 9.4 &&
+  memX.memory.buffersGb === 0.2, "the memory extras survive")
+check(memX.memory.swapTotalGb === 0 && memX.memory.swapUsedGb === 0 && memX.memory.swapUsage === 0,
+  "a machine with no swap reports zeros, not null")
+const memOdd = sandbox.parseStats(JSON.stringify({
+  memory: { usage: 30, availableGb: -1, cachedGb: "x", buffersGb: 1e9, swapTotalGb: -5, swapUsedGb: 1e9, swapUsage: 400 }
+}))
+check(memOdd.memory.availableGb === null && memOdd.memory.cachedGb === null &&
+  memOdd.memory.buffersGb === null, "impossible memory extras become null")
+check(memOdd.memory.swapTotalGb === null && memOdd.memory.swapUsedGb === null &&
+  memOdd.memory.swapUsage === null, "impossible swap figures become null")
+
+// --------------------------------------------------- process page: procs
+
+const procs = sandbox.parseStats(JSON.stringify({
+  cpu: { cores: 32 },
+  procs: [
+    { pid: 12, name: "firefox", cpu: 23.4, memMb: 812.3, memPct: 2.6 },
+    { pid: 34, name: "<img src=x>bash", cpu: 140.5, memMb: 4.1, memPct: 0.1 },
+    { pid: 0, name: "zero", cpu: 1, memMb: 1, memPct: 1 },
+    { pid: 4194305, name: "huge", cpu: 1, memMb: 1, memPct: 1 },
+    { pid: 1.5, name: "half", cpu: 1, memMb: 1, memPct: 1 },
+    { pid: "56", name: "quoted", cpu: "x", memMb: -1, memPct: 400 }
+  ]
+}))
+check(procs.procs.length === 3, "pids that cannot exist are dropped")
+check(procs.procs[0].pid === 34 && procs.procs[0].cpu === 140.5,
+  "procs are sorted by instantaneous CPU, descending")
+check(procs.procs[0].name === "img src=xbash", "markup is stripped from a process name")
+check(procs.procs[1].pid === 12 && procs.procs[1].memMb === 812.3, "a process keeps its figures")
+const quoted = procs.procs[2]
+check(quoted.pid === 56 && quoted.cpu === null && quoted.memMb === null && quoted.memPct === null,
+  "impossible process figures become null")
+
+const manyProcs = []
+for (var pi = 0; pi < 40; pi++) manyProcs.push({ pid: 1000 + pi, name: "p" + pi, cpu: pi, memMb: 1, memPct: 0.1 })
+const cappedProcs = sandbox.parseStats(JSON.stringify({ cpu: { cores: 1 }, procs: manyProcs }))
+check(cappedProcs.procs.length === 12, "the process list is capped at twelve")
+check(cappedProcs.procs[0].cpu === 39, "the busiest of a long list comes first")
+check(cappedProcs.procs[0].name === "p39", "the rows keep their own names")
+const wild = sandbox.parseStats(JSON.stringify({ cpu: { cores: 1 }, procs: [{ pid: 9, name: "x", cpu: 100000, memMb: 1, memPct: 1 }] }))
+check(wild.procs[0].cpu === null, "a CPU figure above the core count is dropped")
+check(noIo.procs.length === 0 && sandbox.parseStats("{}").procs.length === 0,
+  "a payload without a process list yields an empty one")
 
 check(sandbox.fraction(50, 100) === 0.5, "fraction is value over max")
 check(sandbox.fraction(null, 100) === 0, "a missing figure fills nothing")

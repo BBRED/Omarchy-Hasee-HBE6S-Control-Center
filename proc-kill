@@ -1,0 +1,173 @@
+#!/bin/bash
+
+# Stop one process from the panel's process page.
+#
+#   proc-kill <pid>          SIGTERM, then SIGKILL if it is still there after ~3 s
+#   proc-kill --check <pid>  print "alive" or "gone" and exit 0/1
+#
+# A kill is final, so this refuses more than it accepts: the pid must be plain
+# digits in the kernel's range and never init; kernel threads are refused (they
+# have no command line and cannot be stopped from user space); and the target
+# must be owned by the user running this script. The panel runs it unsandboxed
+# as the logged-in user, so a root process gets "not permitted" here instead of
+# a bare permission error from kill.
+
+set -euo pipefail
+
+# Largest pid the kernel can hand out (PID_MAX_LIMIT).
+max_pid=4194304
+
+usage() {
+  echo "usage: proc-kill <pid>" >&2
+  echo "       proc-kill --check <pid>" >&2
+  exit 2
+}
+
+# A process that has exited but not been reaped yet still has a /proc entry, and
+# so do sleeping kernel threads. For the panel both are "not running": a zombie
+# cannot be signalled and must not keep a row alive.
+#
+# The state field in /proc/<pid>/stat is the first word after the parenthesised
+# command name, which may itself contain spaces and parentheses.
+alive() {
+  local pid=$1 stat state
+  [[ -r /proc/$pid/stat ]] || return 1
+  stat=$(<"/proc/$pid/stat") || return 1
+  [[ -n $stat ]] || return 1
+  state=${stat##*') '}
+  state=${state%% *}
+  [[ -n $state && $state != Z ]]
+}
+
+# procfs reports st_size 0 for cmdline, so `[[ -s ]]` is false for every
+# process: read the first NUL-terminated word instead. Empty means a kernel
+# thread -- or a process that already cleared its own argv. They are not ours to
+# end, so say so instead of signalling.
+has_cmdline() {
+  local pid=$1 word attempt
+  # A just-forked process can have an empty cmdline for a few milliseconds, so
+  # give it three short looks before calling it a kernel thread.
+  for attempt in 1 2 3; do
+    if read -r -d '' word < /proc/"$pid"/cmdline 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.03
+    [[ -d /proc/$pid ]] || return 1
+  done
+  return 1
+}
+
+mode=kill
+case ${1:-} in
+  --check)
+    mode=check
+    (( $# == 2 )) || usage
+    pid=$2
+    ;;
+  -*)
+    usage
+    ;;
+  '')
+    usage
+    ;;
+  *)
+    (( $# == 1 )) || usage
+    pid=$1
+    ;;
+esac
+
+# digits only, 1..max_pid. The length cap keeps the arithmetic below from
+# overflowing, and a leading zero ("007") is still the pid 7.
+if [[ ! $pid =~ ^[0-9]{1,7}$ ]] || (( 10#$pid < 1 || 10#$pid > max_pid )); then
+  echo "proc-kill: invalid pid '$pid'" >&2
+  exit 2
+fi
+pid=$(( 10#$pid ))
+
+if (( pid == 1 )); then
+  echo "proc-kill: refusing to signal PID 1 (init)" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------- check only
+
+if [[ $mode == check ]]; then
+  if alive "$pid"; then
+    echo alive
+    exit 0
+  fi
+  echo gone
+  exit 1
+fi
+
+# ------------------------------------------------------------------- signal
+
+if [[ ! -d /proc/$pid ]]; then
+  echo "proc-kill: no such process $pid" >&2
+  exit 1
+fi
+
+# Exited but not reaped yet (a zombie child of whoever started it): there is
+# nothing left to signal, and "gone" is the honest answer.
+if ! alive "$pid"; then
+  echo gone
+  exit 0
+fi
+
+if ! has_cmdline "$pid"; then
+  echo "proc-kill: kernel thread, not signalled" >&2
+  exit 1
+fi
+
+# Compare the owner with this user before signalling: kill would fail with
+# EPERM anyway, but "not permitted" is the message the panel can show.
+# An empty owner means the entry is gone: nothing to do, and that is success.
+owner=$(stat -c %u /proc/"$pid" 2>/dev/null) || owner=
+if [[ -z $owner ]]; then
+  echo gone
+  exit 0
+fi
+if [[ $owner != "$EUID" ]]; then
+  echo "proc-kill: not permitted: PID $pid is owned by uid $owner, not by you (uid $EUID)" >&2
+  exit 1
+fi
+
+if ! kill -TERM -- "$pid" 2>/dev/null; then
+  # Either it vanished first -- success -- or the kernel still refuses.
+  if alive "$pid"; then
+    echo "proc-kill: cannot signal PID $pid" >&2
+    exit 1
+  fi
+  echo gone
+  exit 0
+fi
+
+# Up to ~3 s in 0.15 s steps: a well-behaved process exits on TERM.
+i=0
+while (( i < 20 )) && alive "$pid"; do
+  sleep 0.15
+  i=$(( i + 1 ))
+done
+
+if ! alive "$pid"; then
+  echo terminated
+  exit 0
+fi
+
+kill -KILL -- "$pid" 2>/dev/null || true
+
+# SIGKILL cannot be caught, but a process in uninterruptible sleep may take a
+# moment to disappear; give it up to 1 s to be reaped.
+i=0
+while (( i < 20 )) && alive "$pid"; do
+  sleep 0.05
+  i=$(( i + 1 ))
+done
+
+if alive "$pid"; then
+  echo "proc-kill: PID $pid survived SIGKILL" >&2
+  exit 1
+fi
+
+echo killed
+exit 0

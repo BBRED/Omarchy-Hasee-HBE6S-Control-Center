@@ -27,8 +27,9 @@ Panel {
   property bool queued: false
   // The card is paged: every section below carries the number of the tab it
   // belongs to, so one page fits the screen instead of a long scroll.
-  // 0 CPU + fans, 1 GPU, 2 memory, 3 disk, 4 network, 5 keyboard, 6 power,
-  // 7 control center + display.
+  // 0 overview (CPU/GPU/memory/disk/network/battery + fans), 1 CPU,
+  // 2 GPU, 3 memory, 4 disk, 5 network, 6 processes, 7 keyboard lighting,
+  // 8 power, 9 control center + display, 10 settings.
   property int tab: 0
   property string lastPayload: ""
 
@@ -70,6 +71,17 @@ Panel {
     return null
   }
   readonly property var disk: stats && stats.disk ? stats.disk : null
+  readonly property var procs: stats && Array.isArray(stats.procs) ? stats.procs : []
+  // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
+  readonly property var perCore: root.cpu && Array.isArray(root.cpu.perCore) ? root.cpu.perCore : []
+  readonly property int perCorePeak: {
+    var peak = 0
+    for (var i = 0; i < root.perCore.length; i++) {
+      var value = root.perCore[i] ? root.perCore[i].usage : null
+      if (typeof value === "number" && value > peak) peak = value
+    }
+    return Math.round(peak)
+  }
   readonly property var net: stats && stats.net ? stats.net : null
   readonly property var display: stats && stats.display ? stats.display : null
   // 0 standard, 1 eye shield, 2 night — derived from the night-light temperature.
@@ -87,6 +99,7 @@ Panel {
   readonly property string ecCommandPath: decodePath(Qt.resolvedUrl("ec-command"))
   readonly property string displayModePath: decodePath(Qt.resolvedUrl("display-mode"))
   readonly property string lightSetPath: decodePath(Qt.resolvedUrl("light-set"))
+  readonly property string procKillPath: decodePath(Qt.resolvedUrl("proc-kill"))
 
   function setLight(effect, brightness, r, g, b) {
     if (lightProc.running) return
@@ -101,6 +114,16 @@ Panel {
     lightProc.command = ["bash", lightSetPath, "off", String(lightZone)]
     lightProc.running = true
     root.refreshBurst()
+  }
+
+  // The kill button runs the helper rather than sending a signal from QML: it
+  // refuses PID 1, kernel threads and other users' processes, and escalates
+  // SIGTERM to SIGKILL only if the process is still there.
+  function killProcess(pid) {
+    if (!pid || pid <= 1) return
+    if (killProc.running) return
+    killProc.command = ["bash", procKillPath, String(pid)]
+    killProc.running = true
   }
 
   function setDisplayMode(mode) {
@@ -233,6 +256,20 @@ Panel {
     return strings.t("light.eff7")
   }
 
+  // The entry's inline settings live in shell.json; the shell API merges a
+  // whole object, so send the current settings with the one key changed.
+  function saveSetting(name, value) {
+    var next = ({})
+    var current = root.settings || ({})
+    for (var key in current) next[key] = current[key]
+    next[name] = value
+    // A bar widget reaches the shell surface through its bar (see the tray
+    // widget); the id is this entry's module name.
+    var api = root.bar && root.bar.shell ? root.bar.shell : null
+    if (!api || typeof api.updateEntryInline !== "function") return false
+    return api.updateEntryInline(root.moduleName, next) === true
+  }
+
   function rateMb(value) {
     if (value === null || value === undefined) return "\u2014"
     return strings.t("values.rateMb").arg(numbered(value, value < 10 ? 1 : 0))
@@ -264,37 +301,68 @@ Panel {
 
   // -------------------------------------------------------------- tooltip
 
+  // Display columns of a string for the monospace tooltip: a CJK glyph takes
+  // two columns, everything else one.
+  function textColumns(text) {
+    var columns = 0
+    for (var i = 0; i < String(text).length; i++) {
+      var code = String(text).charCodeAt(i)
+      var wide = (code >= 0x1100 && code <= 0x115f)
+        || (code >= 0x2e80 && code <= 0xa4cf)
+        || (code >= 0xac00 && code <= 0xd7a3)
+        || (code >= 0xf900 && code <= 0xfaff)
+        || (code >= 0xfe30 && code <= 0xfe4f)
+        || (code >= 0xff00 && code <= 0xff60)
+        || (code >= 0xffe0 && code <= 0xffe6)
+      columns += wide ? 2 : 1
+    }
+    return columns
+  }
+
+  function alignedLines(pairs) {
+    var width = 0
+    for (var i = 0; i < pairs.length; i++)
+      width = Math.max(width, root.textColumns(pairs[i][0]))
+    var lines = []
+    for (var j = 0; j < pairs.length; j++) {
+      var pad = ""
+      for (var k = root.textColumns(pairs[j][0]); k < width; k++) pad += " "
+      lines.push(pairs[j][0] + pad + "  " + pairs[j][1])
+    }
+    return lines.join("\n")
+  }
+
   readonly property string tooltipText: {
     var _lang = strings.language
     if (root.stats === null || !root.sampled) {
       return root.readFailed ? strings.t("tooltip.failed") : strings.t("tooltip.reading")
     }
-    var lines = []
+    var pairs = []
     var cpuParts = []
     if (root.cpu && root.cpu.usage !== null && root.barUsage) cpuParts.push(percent(root.cpu.usage))
     if (root.cpu && root.cpu.temp !== null) cpuParts.push(celsius(root.cpu.temp))
-    if (cpuParts.length > 0) lines.push(strings.t("name.cpu") + "  " + cpuParts.join(" \u00B7 "))
+    if (cpuParts.length > 0) pairs.push([strings.t("name.cpu"), cpuParts.join(" \u00B7 ")])
 
     var gpuParts = []
     if (root.gpu && root.gpu.usage !== null && root.barUsage) gpuParts.push(percent(root.gpu.usage))
     if (root.gpu && root.gpu.temp !== null) gpuParts.push(celsius(root.gpu.temp))
     if (root.gpu && root.gpu.power !== null) gpuParts.push(watts(root.gpu.power))
-    if (gpuParts.length > 0) lines.push(strings.t("name.gpu") + "  " + gpuParts.join(" \u00B7 "))
+    if (gpuParts.length > 0) pairs.push([strings.t("name.gpu"), gpuParts.join(" \u00B7 ")])
 
     if (root.fan) {
       var fanName = root.fan2 ? strings.t("name.fan1") : strings.t("name.fan")
-      lines.push(fanName + "  " + strings.t("values.rpm").arg(numbered(root.fan.rpm, 0)))
+      pairs.push([fanName, strings.t("values.rpm").arg(numbered(root.fan.rpm, 0))])
     }
-    if (root.fan2) lines.push(strings.t("name.fan2") + "  " + strings.t("values.rpm").arg(numbered(root.fan2.rpm, 0)))
+    if (root.fan2) pairs.push([strings.t("name.fan2"), strings.t("values.rpm").arg(numbered(root.fan2.rpm, 0))])
     if (root.memory && root.memory.usage !== null) {
       var memText = strings.t("values.memoryUsage")
         .arg(percent(root.memory.usage))
         .arg(root.memory.usedGb === null ? "\u2014" : numbered(root.memory.usedGb, 1))
         .arg(root.memory.totalGb === null ? "\u2014" : numbered(root.memory.totalGb, 1))
-      lines.push(strings.t("name.memory") + "  " + memText)
+      pairs.push([strings.t("name.memory"), memText])
     }
-    if (lines.length === 0) return strings.t("tooltip.failed")
-    return lines.join("\n")
+    if (pairs.length === 0) return strings.t("tooltip.failed")
+    return root.alignedLines(pairs)
   }
 
   // ---------------------------------------------------------------- mark
@@ -303,8 +371,11 @@ Panel {
   readonly property bool cpuTempShown: root.barTemperature && root.cpu !== null && root.cpu.temp !== null
   readonly property bool gpuUsageShown: root.barUsage && root.gpu !== null && root.gpu.usage !== null
   readonly property bool gpuTempShown: root.barTemperature && root.gpu !== null && root.gpu.temp !== null
-  readonly property bool cpuGroupShown: cpuUsageShown || cpuTempShown
-  readonly property bool gpuGroupShown: gpuUsageShown || gpuTempShown
+  // The two components can be switched off on their own from the settings page.
+  readonly property bool barCpu: setting("barShowCpu", true) !== false
+  readonly property bool barGpu: setting("barShowGpu", true) !== false
+  readonly property bool cpuGroupShown: barCpu && (cpuUsageShown || cpuTempShown)
+  readonly property bool gpuGroupShown: barGpu && (gpuUsageShown || gpuTempShown)
   readonly property bool markShown: cpuGroupShown || gpuGroupShown
 
   readonly property real markWidth: Math.max(Style.bar.iconSlot, markRow.implicitWidth + Style.space(10))
@@ -371,6 +442,11 @@ Panel {
   }
 
   Process {
+    id: killProc
+    onExited: function(exitCode) { root.refreshBurst() }
+  }
+
+  Process {
     id: lightProc
     onExited: function(exitCode) { root.refreshBurst() }
   }
@@ -403,13 +479,23 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): void { root.refreshAll() }
-    // Select a page by number: 0 CPU/fans, 1 GPU, 2 memory, 3 disk, 4 network,
-    // 5 keyboard lighting, 6 power, 7 control center. Selecting the keyboard
-    // page also asks the bridge for the zone values, since reading them costs a
-    // report to the controller.
+    // Select a page by number: 0 overview, 1 CPU, 2 GPU, 3 memory, 4 disk,
+    // 5 network, 6 processes, 7 keyboard lighting, 8 power, 9 control center.
+    // Selecting the keyboard page also asks the bridge for the zone values,
+    // since reading them costs a report to the controller.
+    // The settings page and a keybinding both go through these two.
+    function tooltip(): string { return root.tooltipText || "" }
+    function setRefresh(seconds: string): string {
+      var n = Math.max(1, Math.min(60, parseInt(seconds, 10) || 0))
+      return String(root.saveSetting("refreshIntervalSec", n))
+    }
+    function setBarFigure(mode: string): string {
+      var m = ["both", "usage", "temperature"].indexOf(String(mode)) !== -1 ? String(mode) : "both"
+      return String(root.saveSetting("barFigures", m))
+    }
     function setTab(index: string): string {
-      root.tab = Math.max(0, Math.min(7, parseInt(index, 10) || 0))
-      if (root.tab === 5) root.sendEcCommand("light-refresh")
+      root.tab = Math.max(0, Math.min(10, parseInt(index, 10) || 0))
+      if (root.tab === 7) root.sendEcCommand("light-refresh")
       return String(root.tab)
     }
     function payload(): string { return root.lastPayload }
@@ -665,28 +751,15 @@ Panel {
           width: flick.width
           spacing: Style.space(11)
 
-        // ---------- Hero: chip glyph, title, CPU load ----------
+        // ---------- Hero: title ----------
         Item {
           width: parent.width
-          implicitHeight: Math.max(heroGlyph.implicitHeight, heroLabels.implicitHeight, heroValue.implicitHeight)
-
-          Text {
-            id: heroGlyph
-            textFormat: Text.PlainText
-            text: "\uf2db"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.display
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-          }
+          implicitHeight: heroLabels.implicitHeight
 
           Column {
             id: heroLabels
-            anchors.left: heroGlyph.right
-            anchors.leftMargin: Style.space(14)
-            anchors.right: heroValue.left
-            anchors.rightMargin: Style.space(10)
+            anchors.left: parent.left
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
 
@@ -701,14 +774,13 @@ Panel {
               width: parent.width
             }
 
+            // No refresh line under the title; only a read failure is worth
+            // showing there.
             Text {
               textFormat: Text.PlainText
-              text: {
-                var _lang = strings.language
-                if (root.readFailed) return strings.t("panel.readFailed")
-                return strings.t("panel.every").arg(numbered(root.pollSeconds, 0))
-              }
-              color: Commons.Util.alpha(root.foreground, 0.6)
+              visible: root.readFailed
+              text: strings.t("panel.readFailed")
+              color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               elide: Text.ElideRight
@@ -716,17 +788,6 @@ Panel {
             }
           }
 
-          Text {
-            id: heroValue
-            textFormat: Text.PlainText
-            text: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : "\u2014"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.displayLarge
-            font.bold: true
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-          }
         }
 
         // ---------- Tabs ----------
@@ -735,18 +796,21 @@ Panel {
           width: parent.width
           spacing: Style.space(3)
 
-          readonly property real cellWidth: (width - spacing * 3) / 4
+          readonly property real cellWidth: (width - spacing * 5) / 6
 
           Repeater {
             model: [
-              { id: 0, label: strings.t("tab.cpu") },
-              { id: 1, label: strings.t("tab.gpu") },
-              { id: 2, label: strings.t("tab.memory") },
-              { id: 3, label: strings.t("tab.disk") },
-              { id: 4, label: strings.t("tab.network") },
-              { id: 5, label: strings.t("tab.keyboard") },
-              { id: 6, label: strings.t("tab.power") },
-              { id: 7, label: strings.t("tab.control") }
+              { id: 0, label: strings.t("tab.overview") },
+              { id: 1, label: strings.t("tab.cpu") },
+              { id: 2, label: strings.t("tab.gpu") },
+              { id: 3, label: strings.t("tab.memory") },
+              { id: 4, label: strings.t("tab.disk") },
+              { id: 5, label: strings.t("tab.network") },
+              { id: 6, label: strings.t("tab.process") },
+              { id: 7, label: strings.t("tab.keyboard") },
+              { id: 8, label: strings.t("tab.power") },
+              { id: 9, label: strings.t("tab.control") },
+              { id: 10, label: strings.t("tab.settings") }
             ]
             Button {
               required property var modelData
@@ -762,9 +826,79 @@ Panel {
               // each read is a report, so it only happens on demand.
               onClicked: {
                 root.tab = modelData.id
-                if (modelData.id === 5) root.sendEcCommand("light-refresh")
+                if (modelData.id === 7) root.sendEcCommand("light-refresh")
               }
             }
+          }
+        }
+
+        // ---------- Overview ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 0
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("tab.overview")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Meter {
+            visible: root.cpu !== null && root.cpu.usage !== null
+            label: strings.t("panel.cpu")
+            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
+            split: root.cpu && root.cpu.temp !== null ? root.degree(root.cpu.temp) : ""
+            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.gpu !== null
+            label: strings.t("panel.gpu")
+            value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
+            split: root.gpu && root.gpu.temp !== null ? root.degree(root.gpu.temp) : ""
+            fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.memory !== null && root.memory.usage !== null
+            label: strings.t("panel.memory")
+            value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
+            split: memoryText()
+            fraction: fill(root.memory ? root.memory.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.disk !== null && root.disk.usage !== null
+            label: strings.t("disk.space")
+            value: root.disk && root.disk.usage !== null ? root.percent(root.disk.usage) : ""
+            split: root.disk && root.disk.usedGb !== null && root.disk.totalGb !== null
+              ? strings.t("values.gbPair").arg(numbered(root.disk.usedGb, 1)).arg(numbered(root.disk.totalGb, 1))
+              : ""
+            fraction: fill(root.disk ? root.disk.usage : null, 100)
+          }
+
+          StatRow {
+            label: strings.t("disk.read") + " / " + strings.t("disk.write")
+            value: root.rateMb(root.disk ? root.disk.readMb : null) + " / "
+              + root.rateMb(root.disk ? root.disk.writeMb : null)
+          }
+
+          StatRow {
+            label: strings.t("net.down") + " / " + strings.t("net.up")
+            value: root.rateKb(root.net ? root.net.rxKb : null) + " / "
+              + root.rateKb(root.net ? root.net.txKb : null)
+          }
+
+          StatRow {
+            visible: root.battery !== null
+            label: strings.t("battery.title")
+            value: root.battery
+              ? root.batteryStateText(root.battery.state)
+                + (root.battery.capacity !== null ? " · " + root.percent(root.battery.capacity) : "")
+              : ""
           }
         }
 
@@ -772,7 +906,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 0
+          visible: root.tab === 1
 
           PanelSeparator { foreground: root.foreground }
 
@@ -807,6 +941,59 @@ Panel {
             visible: root.cpu !== null && root.cpu.cores !== null
             label: strings.t("panel.threads")
             value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
+          }
+
+          // One bar per logical CPU: same 0..100% scale for every bar, so the
+          // shape of the load is visible at a glance.
+          Text {
+            visible: root.perCore.length > 0
+            textFormat: Text.PlainText
+            text: strings.t("panel.perCore") + "  ·  " + strings.t("panel.perCoreMax").arg(root.perCorePeak)
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Item {
+            id: coreChart
+            width: parent.width
+            height: root.perCore.length > 0 ? Style.space(44) : 0
+            visible: root.perCore.length > 0
+            clip: true
+
+            readonly property real gap: Style.space(2)
+            readonly property real cellWidth: Math.max(1,
+              (width - gap * Math.max(0, root.perCore.length - 1)) / Math.max(1, root.perCore.length))
+
+            Row {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              height: coreChart.height
+              spacing: coreChart.gap
+
+              Repeater {
+                model: root.perCore
+
+                Item {
+                  required property var modelData
+                  width: coreChart.cellWidth
+                  height: coreChart.height
+
+                  Rectangle {
+                    width: parent.width
+                    height: Math.max(2, parent.height * Math.max(0, Math.min(100,
+                      typeof modelData.usage === "number" ? modelData.usage : 0)) / 100)
+                    anchors.bottom: parent.bottom
+                    radius: 1
+                    color: Model.level(modelData.usage, 60, 85) >= 2 ? root.urgent
+                      : Model.level(modelData.usage, 60, 85) >= 1
+                        ? Commons.Util.alpha(root.foreground, 0.85)
+                        : Commons.Util.alpha(root.foreground, 0.4)
+                  }
+                }
+              }
+            }
           }
 
           StatRow {
@@ -854,7 +1041,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 1
+          visible: root.tab === 2
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1007,7 +1194,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.ecWritable && root.tab === 7
+          visible: root.ecWritable && root.tab === 9
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1084,7 +1271,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 7
+          visible: root.tab === 9
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1135,7 +1322,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.battery !== null && root.tab === 6
+          visible: root.battery !== null && root.tab === 8
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1176,7 +1363,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 3
+          visible: root.tab === 4
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1197,13 +1384,35 @@ Panel {
           }
 
           StatRow {
-            label: strings.t("disk.read")
-            value: root.rateMb(root.disk ? root.disk.readMb : null)
+            label: strings.t("disk.read") + " / " + strings.t("disk.write")
+            value: root.rateMb(root.disk ? root.disk.readMb : null) + " / "
+              + root.rateMb(root.disk ? root.disk.writeMb : null)
           }
 
-          StatRow {
-            label: strings.t("disk.write")
-            value: root.rateMb(root.disk ? root.disk.writeMb : null)
+          // One row per physical drive: its own read / write rate and size.
+          Repeater {
+            model: root.disk && root.disk.drives ? root.disk.drives : []
+
+            StatRow {
+              required property var modelData
+              label: modelData.name
+                + (modelData.sizeGb !== null ? " · " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
+              value: root.rateMb(modelData.readMb) + " / " + root.rateMb(modelData.writeMb)
+            }
+          }
+
+          // One row per real filesystem, so the second disk is visible too.
+          Repeater {
+            model: root.disk && root.disk.mounts ? root.disk.mounts : []
+
+            StatRow {
+              required property var modelData
+              label: modelData.mount
+              value: (modelData.usage !== null ? root.percent(modelData.usage) : "\u2014")
+                + (modelData.usedGb !== null && modelData.totalGb !== null
+                  ? " · " + strings.t("values.gbPair").arg(numbered(modelData.usedGb, 1)).arg(numbered(modelData.totalGb, 1))
+                  : "")
+            }
           }
         }
 
@@ -1211,7 +1420,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 4
+          visible: root.tab === 5
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1242,7 +1451,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 5 && root.ec !== null
+          visible: root.tab === 7 && root.ec !== null
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1413,11 +1622,231 @@ Panel {
           }
         }
 
+        // ---------- Processes ----------
+        Column {
+          id: procColumn
+          width: parent.width
+          spacing: Style.space(6)
+          visible: root.tab === 6
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("proc.title")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            width: parent.width
+            visible: root.procs.length === 0
+            textFormat: Text.PlainText
+            text: strings.t("proc.empty")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+
+          Repeater {
+            model: root.procs
+
+            Row {
+              id: procRow
+              required property var modelData
+              width: procColumn.width
+              spacing: Style.space(6)
+
+              Text {
+                width: Math.max(0, procRow.width - procCpu.width - procMem.width - procPid.width
+                  - procKill.width - procRow.spacing * 4)
+                textFormat: Text.PlainText
+                text: modelData.name
+                elide: Text.ElideRight
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              Text {
+                id: procCpu
+                width: Style.space(50)
+                textFormat: Text.PlainText
+                text: modelData.cpu !== null ? numbered(modelData.cpu, 1) + "%" : "\u2014"
+                horizontalAlignment: Text.AlignRight
+                color: Commons.Util.alpha(root.foreground, 0.75)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Text {
+                id: procMem
+                width: Style.space(66)
+                textFormat: Text.PlainText
+                text: modelData.memMb !== null ? strings.t("values.mb").arg(numbered(modelData.memMb, 0)) : "\u2014"
+                horizontalAlignment: Text.AlignRight
+                color: Commons.Util.alpha(root.foreground, 0.75)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Text {
+                id: procPid
+                width: Style.space(52)
+                textFormat: Text.PlainText
+                text: String(modelData.pid)
+                horizontalAlignment: Text.AlignRight
+                color: Commons.Util.alpha(root.foreground, 0.55)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Button {
+                id: procKill
+                width: Style.space(56)
+                height: Style.spacing.controlHeight
+                text: strings.t("proc.kill")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: root.killProcess(modelData.pid)
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("proc.killHint")
+            color: Commons.Util.alpha(root.foreground, 0.55)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+
+        // ---------- Settings ----------
+        Column {
+          id: settingsColumn
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 10
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("tab.settings")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("settings.refresh")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            id: refreshRow
+            width: parent.width
+            spacing: Style.space(4)
+
+            readonly property real cellWidth: (width - spacing * 4) / 5
+
+            Repeater {
+              model: [1, 2, 3, 5, 10]
+
+              Button {
+                required property var modelData
+                width: refreshRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: strings.t("settings.seconds").arg(modelData)
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.pollSeconds === modelData
+                onClicked: root.saveSetting("refreshIntervalSec", modelData)
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("settings.figures")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            id: figuresRow
+            width: parent.width
+            spacing: Style.space(4)
+
+            readonly property real cellWidth: (width - spacing * 2) / 3
+
+            Repeater {
+              model: [
+                { value: "both", label: strings.t("settings.figuresBoth") },
+                { value: "usage", label: strings.t("settings.figuresUsage") },
+                { value: "temperature", label: strings.t("settings.figuresTemp") }
+              ]
+
+              Button {
+                required property var modelData
+                width: figuresRow.cellWidth
+                height: Style.spacing.controlHeight
+                text: modelData.label
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                active: root.barFigures === modelData.value
+                onClicked: root.saveSetting("barFigures", modelData.value)
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("settings.bar")
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          ToggleRow {
+            label: strings.t("settings.cpu")
+            value: root.barCpu
+            onToggled: root.saveSetting("barShowCpu", !root.barCpu)
+          }
+
+          ToggleRow {
+            label: strings.t("settings.gpu")
+            value: root.barGpu
+            onToggled: root.saveSetting("barShowGpu", !root.barGpu)
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("settings.hint")
+            color: Commons.Util.alpha(root.foreground, 0.55)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+
         // ---------- Memory ----------
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.tab === 2
+          visible: root.tab === 3
 
           PanelSeparator { foreground: root.foreground }
 
@@ -1433,6 +1862,24 @@ Panel {
             value: root.memory && root.memory.usage !== null ? root.percent(root.memory.usage) : ""
             split: memoryText()
             fraction: fill(root.memory ? root.memory.usage : null, 100)
+          }
+
+          StatRow {
+            visible: root.memory !== null && root.memory.availableGb !== null
+            label: strings.t("memory.available")
+            value: strings.t("values.gb").arg(numbered(root.memory.availableGb, 1))
+          }
+
+          StatRow {
+            visible: root.memory !== null && root.memory.cachedGb !== null
+            label: strings.t("memory.cached")
+            value: strings.t("values.gb").arg(numbered(root.memory.cachedGb, 1))
+          }
+
+          StatRow {
+            visible: root.memory !== null && root.memory.swapTotalGb !== null && root.memory.swapTotalGb > 0
+            label: strings.t("memory.swap")
+            value: strings.t("values.gbPair").arg(numbered(root.memory.swapUsedGb, 1)).arg(numbered(root.memory.swapTotalGb, 1))
           }
         }
         }
@@ -1495,15 +1942,19 @@ Panel {
 
     Text {
       id: statLabel
+      // A long label (a mount point, a drive name) is elided instead of pushing
+      // the value off the card.
+      width: Math.min(implicitWidth, Math.max(0, statRow.width - statValue.implicitWidth - statRow.spacing * 2))
       textFormat: Text.PlainText
       text: statRow.label
+      elide: Text.ElideRight
       color: Commons.Util.alpha(root.foreground, 0.6)
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
     }
 
     Item {
-      width: Math.max(0, statRow.width - statLabel.implicitWidth - statValue.implicitWidth - statRow.spacing * 2)
+      width: Math.max(0, statRow.width - statLabel.width - statValue.width - statRow.spacing * 2)
       height: 1
     }
 
