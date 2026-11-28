@@ -83,5 +83,12 @@
   "battery.stateDischarging": "Discharging",
   "battery.stateNotCharging": "Not charging",
   "battery.stateEmpty": "Empty",
-  "battery.stateUnknown": "Unknown"
+  "battery.stateUnknown": "Unknown",
+  "cooling.title": "Cooling",
+  "cooling.quiet": "Quiet",
+  "cooling.balanced": "Balanced",
+  "cooling.performance": "Performance",
+  "cooling.auto": "Automatic mode by temperature",
+  "cooling.detail": "PL1 %1 W \\u00b7 CPU max %2% \\u00b7 energy pref %3",
+  "cooling.autoHint": "Below %1 \\u00b0C office, %1\\u2013%2 \\u00b0C gaming, above %2 \\u00b0C turbo (gaming on battery)."
 }

@@ -83,5 +83,12 @@
   "battery.stateDischarging": "放电中",
   "battery.stateNotCharging": "未充电",
   "battery.stateEmpty": "电量耗尽",
-  "battery.stateUnknown": "未知"
+  "battery.stateUnknown": "未知",
+  "cooling.title": "散热",
+  "cooling.quiet": "静音",
+  "cooling.balanced": "均衡",
+  "cooling.performance": "性能",
+  "cooling.auto": "按温度自动切模式",
+  "cooling.detail": "功耗墙 %1 W \\u00b7 CPU 上限 %2% \\u00b7 能效偏好 %3",
+  "cooling.autoHint": "低于 %1 \\u00b0C 用办公、%1\\u2013%2 \\u00b0C 用游戏、高于 %2 \\u00b0C 用狂暴（电池下只到游戏）。"
 }
