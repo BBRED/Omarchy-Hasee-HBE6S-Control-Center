@@ -146,5 +146,7 @@
   "settings.seconds": "%1 s",
   "panel.perCore": "Per core",
   "panel.perCoreMax": "Peak %1%",
-  "values.mb": "%1 MB"
+  "values.mb": "%1 MB",
+  "values.loadSeries": "1 min %1 · 5 min %2 · 15 min %3",
+  "values.freqMax": "max %1 MHz"
 }

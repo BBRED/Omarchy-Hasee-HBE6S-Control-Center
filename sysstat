@@ -916,9 +916,36 @@ mount_rows() {
   ' "$mtab" - | LC_ALL=C sort -t "$sep" -k1,1n -k2,2nr | head -n 4
 }
 
+# The whole drive a filesystem lives on: /dev/mapper/root -> dm-0 -> its slave
+# partition -> nvme0n1. Read from sysfs, so no subprocess per mount.
+mount_drive() {
+  local dev=$1 base node target parent
+  # /sys/block only lists whole drives; partitions live under /sys/class/block,
+  # which is also where a dm device's slaves are named.
+  local block=${SYSSTAT_CLASSBLOCK:-/sys/class/block}
+  base=${dev##*/}
+  if [[ $dev == /dev/mapper/* ]]; then
+    target=$(readlink -f "/dev/mapper/$base" 2>/dev/null) || return 1
+    base=${target##*/}
+  fi
+  node=$block/$base
+  [[ -d $node ]] || return 1
+  if [[ -d $node/slaves ]]; then
+    local first=""
+    for target in "$node"/slaves/*; do [[ -e $target ]] && { first=$target; break; }; done
+    [[ -n $first ]] || return 1
+    node=$(readlink -f "$first" 2>/dev/null) || return 1
+  fi
+  target=$(readlink -f "$node" 2>/dev/null) || return 1
+  parent=$(dirname "$target")
+  parent=${parent##*/}
+  [[ -d $block/$parent ]] || return 1
+  printf '%s' "$parent"
+}
+
 disk_json() {
   local rates first rest name r w size tenths sizefmt rm wm
-  local drives="" n=0 m=0 rank musage dev mp fstype mused mtotal
+  local drives="" n=0 m=0 rank musage dev mp fstype mused mtotal drive
   local mounts="" usage="" used="" total="" root_type=""
   rates=$(disk_rates_ready)
   first=${rates%%$'\n'*}
@@ -945,8 +972,9 @@ disk_json() {
     if [[ $mp == / ]]; then
       usage=$musage; used=$mused; total=$mtotal; root_type=$fstype
     fi
-    mounts=$mounts${mounts:+,}$(printf '{"mount":"%s","device":"%s","fstype":"%s","usage":%s,"usedGb":%s,"totalGb":%s}' \
-      "$(json_str "$mp")" "$(json_str "$dev")" "$(json_str "$fstype")" \
+    drive=$(mount_drive "$dev")
+    mounts=$mounts${mounts:+,}$(printf '{"mount":"%s","device":"%s","drive":"%s","fstype":"%s","usage":%s,"usedGb":%s,"totalGb":%s}' \
+      "$(json_str "$mp")" "$(json_str "$dev")" "$(json_str "${drive:-}")" "$(json_str "$fstype")" \
       "$(json_num "$musage")" "$(json_num "$mused")" "$(json_num "$mtotal")")
     m=$(( m + 1 ))
   done <<<"$(mount_rows)"

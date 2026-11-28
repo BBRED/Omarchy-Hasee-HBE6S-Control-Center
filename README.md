@@ -36,8 +36,8 @@ GPU fan                             980 转/分 · auto
 
 | Tab | Page |
 |---|---|
-| 概览 / Overview | CPU, GPU, memory and root-filesystem meters, aggregate read / write, network down / up, battery state, and the fan rows with the fan-reader install / uninstall button |
-| 处理器 / CPU | CPU usage, temperature, load, threads, package power, frequency, power limits and turbo state; a per-core bar chart (one bar per logical CPU, 0–100 %, peak shown beside the label), fed by `cpu.perCore` |
+| 概览 / Overview | CPU, GPU, memory and root-filesystem meters, one line per physical drive (`nvme0n1 · 932 GB   0.0 MB/s / 0.0 MB/s`), network down/up, battery state, and the fan rows with the fan-reader button |
+| 处理器 / CPU | charts first: a per-core bar chart (one bar per logical CPU, 0–100 %, no caption) and a load-average line chart (1 / 5 / 15 min over the last 60 polls); below them bars for usage, temperature and frequency (clock against its maximum), then threads, package power, power limits and turbo state |
 | 显卡 / GPU | the card's name, usage, temperature, VRAM and power draw |
 | 内存 / Memory | memory usage meter, plus available, cached and swap |
 | 磁盘 / Disk | root filesystem meter, aggregate read / write, one row per physical drive (its own read / write rate and size), and one row per real filesystem (mount point, usage, used / total) |

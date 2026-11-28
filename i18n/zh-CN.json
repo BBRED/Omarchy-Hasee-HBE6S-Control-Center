@@ -146,5 +146,7 @@
   "settings.seconds": "%1 秒",
   "panel.perCore": "每核心",
   "panel.perCoreMax": "最高 %1%",
-  "values.mb": "%1 MB"
+  "values.mb": "%1 MB",
+  "values.loadSeries": "1 分钟 %1 · 5 分钟 %2 · 15 分钟 %3",
+  "values.freqMax": "最高 %1 MHz"
 }

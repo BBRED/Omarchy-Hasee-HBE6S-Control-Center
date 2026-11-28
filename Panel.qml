@@ -72,6 +72,9 @@ Panel {
   }
   readonly property var disk: stats && stats.disk ? stats.disk : null
   readonly property var procs: stats && Array.isArray(stats.procs) ? stats.procs : []
+  // The load average of the last 60 polls: [1 min, 5 min, 15 min] per sample,
+  // which is what the load chart draws.
+  property var loadHistory: []
   // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
   readonly property var perCore: root.cpu && Array.isArray(root.cpu.perCore) ? root.cpu.perCore : []
   readonly property int perCorePeak: {
@@ -536,6 +539,15 @@ Panel {
         if (!root.sampled) root.readFailed = true
         return
       }
+      // The load chart needs history, so every sample is appended here; the
+      // chart itself only ever reads this array.
+      var load = parsed && parsed.cpu ? parsed.cpu.load : null
+      if (Array.isArray(load) && load.length === 3 && typeof load[0] === "number") {
+        var history = root.loadHistory.slice()
+        history.push([load[0], load[1], load[2]])
+        while (history.length > 60) history.shift()
+        root.loadHistory = history
+      }
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
@@ -870,20 +882,17 @@ Panel {
             fraction: fill(root.memory ? root.memory.usage : null, 100)
           }
 
-          Meter {
-            visible: root.disk !== null && root.disk.usage !== null
-            label: strings.t("disk.space")
-            value: root.disk && root.disk.usage !== null ? root.percent(root.disk.usage) : ""
-            split: root.disk && root.disk.usedGb !== null && root.disk.totalGb !== null
-              ? strings.t("values.gbPair").arg(numbered(root.disk.usedGb, 1)).arg(numbered(root.disk.totalGb, 1))
-              : ""
-            fraction: fill(root.disk ? root.disk.usage : null, 100)
-          }
+          // Every physical drive by name and size, with that drive's own
+          // read / write rate. The filesystem usage lives on the disk page.
+          Repeater {
+            model: root.disk && root.disk.drives ? root.disk.drives : []
 
-          StatRow {
-            label: strings.t("disk.read") + " / " + strings.t("disk.write")
-            value: root.rateMb(root.disk ? root.disk.readMb : null) + " / "
-              + root.rateMb(root.disk ? root.disk.writeMb : null)
+            StatRow {
+              required property var modelData
+              label: modelData.name
+                + (modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(modelData.sizeGb, 0)) : "")
+              value: root.rateMb(modelData.readMb) + " / " + root.rateMb(modelData.writeMb)
+            }
           }
 
           StatRow {
@@ -902,7 +911,7 @@ Panel {
           }
         }
 
-        // ---------- CPU ----------
+// ---------- CPU ----------
         Column {
           width: parent.width
           spacing: Style.space(8)
@@ -916,44 +925,8 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Meter {
-            visible: root.cpu !== null && root.cpu.usage !== null
-            label: strings.t("panel.usage")
-            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
-            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
-          }
-
-          Meter {
-            visible: root.cpu !== null && root.cpu.temp !== null
-            label: strings.t("panel.temperature")
-            value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
-            fraction: fill(root.cpu ? root.cpu.temp : null, 100)
-            fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
-          }
-
-          StatRow {
-            visible: root.cpu !== null && root.cpu.load.length > 0
-            label: strings.t("panel.load")
-            value: loadText()
-          }
-
-          StatRow {
-            visible: root.cpu !== null && root.cpu.cores !== null
-            label: strings.t("panel.threads")
-            value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
-          }
-
-          // One bar per logical CPU: same 0..100% scale for every bar, so the
-          // shape of the load is visible at a glance.
-          Text {
-            visible: root.perCore.length > 0
-            textFormat: Text.PlainText
-            text: strings.t("panel.perCore") + "  ·  " + strings.t("panel.perCoreMax").arg(root.perCorePeak)
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
-
+          // Charts on top. One bar per logical CPU, all on the same 0..100%
+          // scale, so the shape of the load is visible at a glance.
           Item {
             id: coreChart
             width: parent.width
@@ -996,20 +969,108 @@ Panel {
             }
           }
 
+          // Load average over the last samples: one line for 1, 5 and 15
+          // minutes, scaled to the peak in the window so a quiet machine still
+          // shows its shape.
+          Canvas {
+            id: loadChart
+            width: parent.width
+            height: root.loadHistory.length > 1 ? Style.space(48) : 0
+            visible: root.loadHistory.length > 1
+
+            onPaint: {
+              var ctx = getContext("2d")
+              ctx.clearRect(0, 0, width, height)
+              var samples = root.loadHistory
+              if (samples.length < 2) return
+              var peak = 1
+              for (var i = 0; i < samples.length; i++)
+                for (var k = 0; k < 3; k++)
+                  if (typeof samples[i][k] === "number" && samples[i][k] > peak) peak = samples[i][k]
+              var colours = [
+                Commons.Util.alpha(root.foreground, 0.95),
+                Commons.Util.alpha(root.foreground, 0.6),
+                Commons.Util.alpha(root.foreground, 0.35)
+              ]
+              ctx.strokeStyle = Commons.Util.alpha(root.foreground, 0.12)
+              ctx.lineWidth = 1
+              ctx.beginPath()
+              ctx.moveTo(0, height - 1)
+              ctx.lineTo(width, height - 1)
+              ctx.stroke()
+              ctx.lineWidth = Math.max(1, Style.space(1))
+              for (var s = 0; s < 3; s++) {
+                ctx.strokeStyle = colours[s]
+                ctx.beginPath()
+                for (var j = 0; j < samples.length; j++) {
+                  var x = width * j / (samples.length - 1)
+                  var value = typeof samples[j][s] === "number" ? samples[j][s] : 0
+                  var y = (height - 2) - (height - 4) * Math.min(1, value / peak)
+                  if (j === 0) ctx.moveTo(x, y)
+                  else ctx.lineTo(x, y)
+                }
+                ctx.stroke()
+              }
+            }
+
+            Connections {
+              target: root
+              function onLoadHistoryChanged() { loadChart.requestPaint() }
+            }
+          }
+
+          // The numbers under the charts, in the same order as before.
+          Text {
+            visible: root.loadHistory.length > 0
+            textFormat: Text.PlainText
+            text: {
+              var _lang = strings.language
+              var last = root.loadHistory.length > 0 ? root.loadHistory[root.loadHistory.length - 1] : [0, 0, 0]
+              return strings.t("values.loadSeries")
+                .arg(numbered(last[0], 2)).arg(numbered(last[1], 2)).arg(numbered(last[2], 2))
+            }
+            color: Commons.Util.alpha(root.foreground, 0.6)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Meter {
+            visible: root.cpu !== null && root.cpu.usage !== null
+            label: strings.t("panel.usage")
+            value: root.cpu && root.cpu.usage !== null ? root.percent(root.cpu.usage) : ""
+            fraction: fill(root.cpu ? root.cpu.usage : null, 100)
+          }
+
+          Meter {
+            visible: root.cpu !== null && root.cpu.temp !== null
+            label: strings.t("panel.temperature")
+            value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
+            fraction: fill(root.cpu ? root.cpu.temp : null, 100)
+            fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+          }
+
+          StatRow {
+            visible: root.cpu !== null && root.cpu.cores !== null
+            label: strings.t("panel.threads")
+            value: root.cpu && root.cpu.cores !== null ? numbered(root.cpu.cores, 0) : ""
+          }
+
           StatRow {
             visible: root.cpu !== null && root.cpu.power !== null
             label: strings.t("panel.cpuPower")
             value: root.cpu && root.cpu.power !== null ? watts(root.cpu.power) : ""
           }
 
-          StatRow {
+          // Frequency gets the same bar as usage and temperature: the fill is
+          // the current clock against the highest it can reach.
+          Meter {
             visible: root.cpu !== null && root.cpu.freqCur !== null
             label: strings.t("panel.frequency")
-            value: root.cpu && root.cpu.freqCur !== null
-              ? strings.t("values.frequency")
-                  .arg(numbered(root.cpu.freqCur, 0))
-                  .arg(root.cpu.freqMax !== null ? numbered(root.cpu.freqMax, 0) : "\u2014")
+            value: root.cpu && root.cpu.freqCur !== null ? numbered(root.cpu.freqCur, 0) + " MHz" : ""
+            split: root.cpu && root.cpu.freqMax !== null
+              ? strings.t("values.freqMax").arg(numbered(root.cpu.freqMax, 0))
               : ""
+            fraction: fill(root.cpu ? root.cpu.freqCur : null, root.cpu && root.cpu.freqMax !== null ? root.cpu.freqMax : 1)
           }
 
           StatRow {
