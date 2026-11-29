@@ -301,7 +301,7 @@ check(memOdd.memory.swapTotalGb === null && memOdd.memory.swapUsedGb === null &&
 const procs = sandbox.parseStats(JSON.stringify({
   cpu: { cores: 32 },
   procs: [
-    { pid: 12, name: "firefox", cpu: 23.4, memMb: 812.3, memPct: 2.6 },
+    { pid: 12, name: "firefox", cpu: 23.4, gpu: 45.5, memMb: 812.3, memPct: 2.6 },
     { pid: 34, name: "<img src=x>bash", cpu: 140.5, memMb: 4.1, memPct: 0.1 },
     { pid: 0, name: "zero", cpu: 1, memMb: 1, memPct: 1 },
     { pid: 4194305, name: "huge", cpu: 1, memMb: 1, memPct: 1 },
@@ -314,14 +314,17 @@ check(procs.procs[0].pid === 34 && procs.procs[0].cpu === 140.5,
   "procs are sorted by instantaneous CPU, descending")
 check(procs.procs[0].name === "img src=xbash", "markup is stripped from a process name")
 check(procs.procs[1].pid === 12 && procs.procs[1].memMb === 812.3, "a process keeps its figures")
+check(procs.procs[1].gpu === 45.5, "a per-process GPU figure survives")
 const quoted = procs.procs[2]
+check(procs.procs[0].gpu === null && quoted.gpu === null,
+  "a process the driver does not list has no GPU figure")
 check(quoted.pid === 56 && quoted.cpu === null && quoted.memMb === null && quoted.memPct === null,
   "impossible process figures become null")
 
 const manyProcs = []
 for (var pi = 0; pi < 40; pi++) manyProcs.push({ pid: 1000 + pi, name: "p" + pi, cpu: pi, memMb: 1, memPct: 0.1 })
 const cappedProcs = sandbox.parseStats(JSON.stringify({ cpu: { cores: 1 }, procs: manyProcs }))
-check(cappedProcs.procs.length === 12, "the process list is capped at twelve")
+check(cappedProcs.procs.length === 40, "the process list carries every process")
 check(cappedProcs.procs[0].cpu === 39, "the busiest of a long list comes first")
 check(cappedProcs.procs[0].name === "p39", "the rows keep their own names")
 const wild = sandbox.parseStats(JSON.stringify({ cpu: { cores: 1 }, procs: [{ pid: 9, name: "x", cpu: 100000, memMb: 1, memPct: 1 }] }))

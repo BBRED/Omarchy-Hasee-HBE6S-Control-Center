@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "Hasee-HBE6S-Control-Center",
   "name": "Hasee HBE6S Control Center",
-  "version": "2.9.0",
+  "version": "3.0.0",
   "author": "zsh",
   "license": "MIT",
   "description": "CPU/GPU/fan/battery in the bar and panel, plus the vendor control center: thermal modes, fan full speed, GPU overclock, RGB lighting, display modes and switches.",
@@ -37,28 +37,7 @@
         "max": 60,
         "step": 1,
         "defaultValue": 3,
-        "description": "Each refresh asks the GPU driver for its counters, which is the only expensive part of a reading. The open panel refreshes twice as often."
-      },
-      {
-        "key": "barFigures",
-        "type": "enum",
-        "label": "Bar shows",
-        "defaultValue": "both",
-        "options": [
-          {
-            "value": "both",
-            "label": "Usage and temperature"
-          },
-          {
-            "value": "usage",
-            "label": "Usage only"
-          },
-          {
-            "value": "temperature",
-            "label": "Temperature only"
-          }
-        ],
-        "description": "What the bar readout carries. The panel always shows everything the machine reports."
+        "description": "The same interval drives the bar and every panel page. What differs is what a poll reads: the bar's figures are always collected, and each page adds only the groups it draws (the process page is the only one that reads the process table; the settings page adds nothing)."
       }
     ]
   }

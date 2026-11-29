@@ -1244,34 +1244,38 @@ proc_sockets() {
     [[ $stale_pid =~ ^[0-9]+$ ]] || { rm -f "$stale"; continue; }
     [[ -d "$proc_root/$stale_pid" ]] || rm -f "$stale"
   done
-  # The listening sockets name the ports.
+  # The listening sockets name the ports. Every field comes out of the line
+  # with bash's own matching: a fork per row here is the difference between a
+  # poll that costs a few hundred milliseconds and one that costs seconds.
+  local -a fields=()
   while read -r line; do
-    [[ $line == *"pid="* ]] || continue
-    [[ $line == *" LISTEN "* ]] || continue
-    port=$(printf '%s' "$line" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /:/) { print $i; break } }')
-    port=${port##*:}
+    [[ $line == *pid=* && $line == *" LISTEN "* ]] || continue
+    [[ $line =~ pid=([0-9]+) ]] || continue
+    pid=${BASH_REMATCH[1]}
+    port=""
+    read -r -a fields <<<"$line"
+    for f in "${fields[@]}"; do
+      if [[ $f == *:* ]]; then port=${f##*:}; break; fi
+    done
     [[ $port =~ ^[0-9]+$ ]] || continue
-    pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -n 1 | cut -d= -f2)
-    [[ $pid =~ ^[0-9]+$ ]] || continue
     ports[$pid]="${ports[$pid]:-}${ports[$pid]:+,}$port"
   done < <(timeout 2 ss -tulnp 2>/dev/null)
   # The established sockets carry the byte counters on an indented line of
   # their own; the socket line above it holds the process.
   cur_pid=""
   while read -r line; do
-    if [[ $line == *"bytes_sent:"* ]]; then
+    if [[ $line =~ bytes_sent:([0-9]+) ]]; then
+      bytes_sent=${BASH_REMATCH[1]}
+      bytes_recv=0
+      [[ $line =~ bytes_received:([0-9]+) ]] && bytes_recv=${BASH_REMATCH[1]}
       [[ -n $cur_pid ]] || continue
-      bytes_sent=$(printf '%s' "$line" | grep -oE 'bytes_sent:[0-9]+' | cut -d: -f2)
-      bytes_recv=$(printf '%s' "$line" | grep -oE 'bytes_received:[0-9]+' | cut -d: -f2)
-      [[ $bytes_sent =~ ^[0-9]+$ ]] || bytes_sent=0
-      [[ $bytes_recv =~ ^[0-9]+$ ]] || bytes_recv=0
       sent[$cur_pid]=$(( ${sent[$cur_pid]:-0} + bytes_sent ))
       recv[$cur_pid]=$(( ${recv[$cur_pid]:-0} + bytes_recv ))
       cur_pid=""
       continue
     fi
-    cur_pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -n 1 | cut -d= -f2)
-    [[ $cur_pid =~ ^[0-9]+$ ]] || cur_pid=""
+    cur_pid=""
+    [[ $line =~ pid=([0-9]+) ]] && cur_pid=${BASH_REMATCH[1]}
   done < <(timeout 2 ss -tinp 2>/dev/null)
   # One record per pid: pid, ports, upload and download rate.
   local out="" p rate_file prev_t prev_a prev_b up down
@@ -1299,28 +1303,85 @@ proc_sockets() {
   printf '%s' "$out"
 }
 
+# Per-process GPU load: one bounded pmon sample maps each pid the driver
+# knows to its SM utilisation. A process the driver does not list has no GPU
+# figure, which the panel draws as no reading rather than a zero.
+proc_gpu_usage() {
+  local pmon
+  if [[ -n ${SYSSTAT_NVIDIA_PMON+x} ]]; then
+    # The self-test injects a table instead of querying this machine.
+    pmon=$SYSSTAT_NVIDIA_PMON
+  else
+    command -v nvidia-smi >/dev/null 2>&1 || return 1
+    pmon=$(timeout 2 nvidia-smi pmon -c 1 2>/dev/null)
+  fi
+  [[ -n $pmon ]] || return 1
+  printf '%s\n' "$pmon" | awk -v sep="$sep" '
+    /^#/ { next }
+    NF >= 4 && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {
+      # A pid can appear once per engine; keep the busiest figure.
+      if (!($2 in sm) || $4 + 0 > sm[$2]) sm[$2] = $4 + 0
+    }
+    END { for (p in sm) printf "%d%s%d\n", p, sep, sm[p] }
+  '
+}
+
+# One JSON object per live process: name, instantaneous CPU, resident memory,
+# listening ports, socket rates and GPU utilisation. The three probe records
+# join on pid inside a single awk pass, so the full process table costs no
+# per-process forks and the poll stays cheap enough for the bar interval.
 procs_json() { # cores, as the CPU cap needs them
-  local out rows="" count=0 pid cpu mem pct name
-  local sockets="" net_pid net_ports net_up net_down
+  # The bar only shows CPU, GPU, fan and memory, so its polls pass --light:
+  # the process table, its sockets and the GPU process monitor are the most
+  # expensive part of a poll and no one is looking at them while the panel
+  # is closed.
+  [[ ${HASEE_SKIP:-} == *procs* || -n ${HASEE_SKIP_PROCS:-} ]] && { printf '[]'; return 0; }
+  local stats sockets gpu
   proc_cores=$1
+  stats=$(proc_stats) || { printf '[]'; return 0; }
   sockets=$(proc_sockets) || sockets=""
-  out=$(proc_stats) || { printf '[]'; return 0; }
-  while IFS=$sep read -r pid cpu mem pct name; do
-    [[ $pid =~ ^[0-9]+$ ]] || continue
-    (( count < 12 )) || break
-    net_ports=""; net_up=""; net_down=""
-    if [[ -n $sockets ]]; then
-      IFS=$sep read -r net_pid net_ports net_up net_down _ <<<"$(printf '%s\n' "$sockets" | awk -F"$sep" -v p="$pid" '$1 == p { print; exit }')"
-      [[ $net_pid == "$pid" ]] || { net_ports=""; net_up=""; net_down=""; }
-    fi
-    rows=$rows${rows:+,}$(printf '{"pid":%s,"name":"%s","cpu":%s,"memMb":%s,"memPct":%s,"ports":%s,"netUpKb":%s,"netDownKb":%s}' \
-      "$pid" "$(json_str "$(plain "$name")")" "$(json_num "$cpu")" \
-      "$(json_num "$mem")" "$(json_num "$pct")" \
-      "$(printf '"%s"' "$(plain "${net_ports:-}")")" \
-      "$(json_num "${net_up:-}")" "$(json_num "${net_down:-}")")
-    count=$(( count + 1 ))
-  done <<<"$(printf '%s\n' "$out" | LC_ALL=C sort -t "$sep" -s -k2,2nr -k3,3nr | head -n 12)"
-  printf '[%s]' "$rows"
+  gpu=$(proc_gpu_usage) || gpu=""
+  printf '%s\n' "$stats" | awk -F"$sep" -v sep="$sep" -v sockets="$sockets" -v gpu="$gpu" '
+    function jnum(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ ? v : "null" }
+    # The process name is machine-owned text: markup, quotes, backslashes and
+    # unprintable bytes go, exactly as plain() cleans hardware names.
+    function clean(s) {
+      gsub(/[\n\r\t]/, " ", s)
+      gsub(/[<>&"\\]/, "", s)
+      gsub(/[^[:print:]]/, "", s)
+      gsub(/^ +| +$/, "", s)
+      return substr(s, 1, 64)
+    }
+    BEGIN {
+      n = split(sockets, sa, "\n")
+      for (i = 1; i <= n; i++) {
+        if (sa[i] == "") continue
+        split(sa[i], f, sep)
+        sport[f[1]] = f[2]
+        sup[f[1]] = f[3]
+        sdown[f[1]] = f[4]
+      }
+      n = split(gpu, ga, "\n")
+      for (i = 1; i <= n; i++) {
+        if (ga[i] == "") continue
+        split(ga[i], f, sep)
+        gsm[f[1]] = f[2]
+      }
+      printf "["
+      first = 1
+    }
+    $1 ~ /^[0-9]+$/ {
+      pid = $1
+      ports = sport[pid]
+      gsub(/[^0-9,]/, "", ports)
+      sm = (pid in gsm) ? gsm[pid] : ""
+      if (!first) printf ","
+      first = 0
+      printf "{\"pid\":%d,\"name\":\"%s\",\"cpu\":%s,\"gpu\":%s,\"memMb\":%s,\"memPct\":%s,\"ports\":\"%s\",\"netUpKb\":%s,\"netDownKb\":%s}", \
+        pid, clean($5), jnum($2), jnum(sm), jnum($3), jnum($4), ports, jnum(sup[pid]), jnum(sdown[pid])
+    }
+    END { printf "]\n" }
+  '
 }
 
 # ------------------------------------------------------------------ self-test
@@ -1331,6 +1392,11 @@ self_test() {
   local tmp out code name past
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' RETURN
+
+  # The process monitor is injected too, so no run ever queries the real GPU:
+  # pid 1010 gets an SM figure and pid 200 a dash, which must stay no reading.
+  export SYSSTAT_NVIDIA_PMON
+  SYSSTAT_NVIDIA_PMON=$'# gpu        pid  type    sm    mem    enc    dec    jpg    ofa   command\n# Idx          #   C/G     %      %      %      %      %      %   name\n    0      1010      C     42     10      -      -      -      -   p1010\n    0       200      G      -      -      -      -      -      -   reused'
 
   fail() {
     echo "sysstat self-test failed: $*" >&2
@@ -1633,7 +1699,7 @@ MEM
   # Thirteen processes. pid 100 has markup and a parenthesis in its name and
   # 200 jiffies over the two seconds, so it must come out at exactly 100%.
   # pid 200 is a reused pid (its starttime moved) and pid 300 is new, so both
-  # report 0; pid 400 is the thirteenth and falls off the twelve-row cap.
+  # report 0; pid 400 is the thirteenth and the list must carry every one.
   mkstat() { # dir pid comm utime stime starttime
     printf '%s (%s) S 1 1 1 0 -1 4194560 0 0 0 0 %s %s 0 0 20 0 1 0 %s 1000000 100 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 0 0 0 0 0 0\n' \
       "$2" "$3" "$4" "$5" "$6" > "$1/stat"
@@ -1713,13 +1779,15 @@ MEM
     "swapTotalGb is missing"
   assert "$out" '.memory.swapUsedGb == 4 and .memory.swapUsage == 50' \
     "the swap figures are wrong"
-  assert "$out" '.procs | length == 12' "the process list is not capped at twelve"
+  assert "$out" '.procs | length == 13' "the process list should carry every process"
   assert "$out" '.procs[0].pid == 100 and .procs[0].cpu == 100' \
     "the per-process CPU maths is wrong"
   assert "$out" '.procs[0].name == "foo) bbar/b"' \
     "a process name with markup or parentheses lost its text"
-  assert "$out" '[.procs[].cpu] == ([.procs[].cpu] | sort | reverse)' \
-    "the process list is not sorted by CPU"
+  assert "$out" '[.procs[] | select(.pid == 1010)][0].gpu == 42' \
+    "the per-process GPU figure did not join on pid"
+  assert "$out" '[.procs[] | select(.pid == 200)][0].gpu == null' \
+    "a dash in the process monitor must stay no reading"
   assert "$out" '.procs | all((.pid | type) == "number" and (.cpu | type) == "number" and (.memMb | type) == "number" and (.memPct | type) == "number")' \
     "a process figure is not a number"
   assert "$out" '[.procs[].name] | all(test("[<>&\"\\\\\\\\]") | not)' \
@@ -1728,8 +1796,8 @@ MEM
     "a reused pid inherited the old process's CPU"
   assert "$out" '[.procs[] | select(.pid == 300)][0].cpu == 0' \
     "a first-seen process should report 0, not vanish"
-  assert "$out" '[.procs[].pid] | index(400) == null' \
-    "the twelfth process should have pushed the thirteenth off the list"
+  assert "$out" '[.procs[].pid] | index(400) != null' \
+    "the last process fell off the list"
   assert "$out" '.ts > 0 and (.cpu | type) == "object" and (.memory | type) == "object"' \
     "the payload lost its existing fields"
   # The cache the run wrote must hold only the pids that are alive now.
@@ -1808,9 +1876,14 @@ main() {
     ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp
   local mavail mcached mbuffers mswaptotal mswapused mswapusage
 
+  # --skip names the groups this poll does not need; the bar's polls pass the
+  # set its readout and tooltip actually use, the open panel passes nothing.
+  local skip_list=",${HASEE_SKIP:-},"
+  want() { [[ $skip_list != *",$1,"* ]]; }
+
   # The bridge state is read once here: the CPU envelope and the fans both
   # need it.
-  state_line=$(ec_state) || state_line=""
+  if want ec; then state_line=$(ec_state) || state_line=""; else state_line=""; fi
   ec_mode=null ec_power=null ec_fanfull=null ec_aou=null ec_oc=null ec_lighting=null
   ec_cpu_fan="" ec_gpu_fan="" ec_fan_mode=""
   b_power=null b_pl1=null b_pl2=null b_pct=null b_noturbo=null b_epp=null
@@ -1821,6 +1894,8 @@ main() {
 
   # One record carries the bar figure and the per-core list, because both come
   # from the same two reads of /proc/stat.
+  cpu_json="null"
+  if want cpu; then
   usage=$(cpu_usage)
   per_core=${usage#*"$sep"}
   usage=${usage%%"$sep"*}
@@ -1858,8 +1933,10 @@ main() {
     "$([[ ${no_turbo:-} =~ ^[0-9]+$ ]] && echo "$no_turbo" || echo null)" \
     "$(json_num "${max_perf_pct:-}")" \
     "$([[ -n ${epp:-} ]] && printf '"%s"' "$(plain "$epp")" || echo null)")
+  fi
 
   gpu_json="null"
+  if want gpu; then
   record=$(gpu_record)
   if [[ -n $record ]]; then
     IFS=$'\x1f' read -r gvendor gname gutil gtemp gfan gpower gused gtotal gfreqcur gfreqmax gpdeflim gpmaxlim <<<"$record"
@@ -1876,11 +1953,14 @@ main() {
       "$(json_num "$(norm "$gpdeflim")")" \
       "$(json_num "$(norm "$gpmaxlim")")")
   fi
+  fi
 
   fan_json="null"
   fan2_json="null"
   ec_json="null"
   ec_reader_ok=false
+  [[ -n $state_line ]] && ec_reader_ok=true
+  if want fan; then
   record=$(fan_probe)
   if [[ -n $record ]]; then
     IFS=$'\x1f' read -r frpm flabel fmode frpm2 fmode2 <<<"$record"
@@ -1896,12 +1976,13 @@ main() {
         "$([[ ${fmode2:-} == max || ${fmode2:-} == auto ]] && printf '"%s"' "$fmode2" || printf 'null')")
     fi
   fi
+  fi
 
   # The bridge knows more than the fan file: which fan is the CPU's, the thermal
   # mode, the power source, and the two toggles. When it is installed its state
-  # is authoritative for all of it.
+  # is authoritative for it.
   if [[ -n $state_line ]]; then
-    ec_reader_ok=true
+    if want fan; then
     if [[ $ec_cpu_fan =~ ^[0-9]+$ ]]; then
       fan_json=$(printf '{"rpm":%s,"label":"ec","role":"cpu","mode":%s}' \
         "$ec_cpu_fan" \
@@ -1912,6 +1993,7 @@ main() {
         "$ec_gpu_fan" \
         "$([[ $ec_fan_mode == max || $ec_fan_mode == auto ]] && printf '"%s"' "$ec_fan_mode" || printf 'null')")
     fi
+    fi
     [[ $ec_oc == null ]] || [[ $ec_oc =~ ^\{.*\}$ ]] || ec_oc=null
     [[ $ec_lighting =~ ^\{.*\}$ ]] || ec_lighting=null
     ec_json=$(printf '{"mode":%s,"power":%s,"fanfull":%s,"aou":%s,"oc":%s,"lighting":%s}' \
@@ -1920,10 +2002,11 @@ main() {
       "$ec_oc" "$ec_lighting")
   fi
 
-  battery=$(battery_json)
-  display=$(display_json)
+  if want battery; then battery=$(battery_json); else battery="null"; fi
+  if want display; then display=$(display_json); else display="null"; fi
 
   mem_json="null"
+  if want memory; then
   record=$(mem_probe)
   if [[ -n $record ]]; then
     IFS=$sep read -r musage mused mtotal mavail mcached mbuffers mswaptotal mswapused mswapusage <<<"$record"
@@ -1933,13 +2016,18 @@ main() {
       "$(json_num "${mswaptotal:-}")" "$(json_num "${mswapused:-}")" "$(json_num "${mswapusage:-}")")
   fi
 
-  disk_json=$(disk_json)
-  net_json=$(net_json)
-  procs_json=$(procs_json "${cores:-}")
+  fi
+
+  if want disk; then disk_json=$(disk_json); else disk_json="null"; fi
+  if want net; then net_json=$(net_json); else net_json="null"; fi
+  if want procs; then procs_json=$(procs_json "${cores:-}"); else procs_json='[]'; fi
+
+  local ec_fan=false
+  if want fan && [[ $fan_json == null ]] && ec_fan_hint; then ec_fan=true; fi
 
   printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ts":%s}\n' \
     "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
-    "$([[ $fan_json == null ]] && ec_fan_hint && echo true || echo false)" \
+    "$ec_fan" \
     "$ec_reader_ok" \
     "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$procs_json" "$(date +%s)"
 }
@@ -1948,9 +2036,18 @@ main() {
 # ignored by the widget, which reads stdout alone.
 case ${1:-} in
   "") main ;;
+  --skip)
+    # A comma-separated list of probe groups to leave out this poll.
+    [[ ${2:-} =~ ^[a-z]+(,[a-z]+)*$ ]] || {
+      echo "usage: sysstat [--skip groups|--light|--self-test]" >&2
+      exit 2
+    }
+    export HASEE_SKIP=$2
+    main ;;
+  --light) export HASEE_SKIP=procs; main ;;
   --self-test) self_test ;;
   *)
-    echo "usage: sysstat [--self-test]" >&2
+    echo "usage: sysstat [--skip groups|--light|--self-test]" >&2
     exit 2
     ;;
 esac

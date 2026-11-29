@@ -80,11 +80,12 @@ function readMounts(mounts) {
   return out
 }
 
-// The process page: the busiest processes, by instantaneous CPU. Wrong numbers
-// become null and a pid that cannot exist drops the row; names come out of the
-// machine and lose their markup like a GPU name does. The collector already
-// sorts and caps, so this repeats both defensively: a panel must never draw an
-// unsorted list or a 2000-row one if a collector changes shape.
+// The process page: every live process, with its instantaneous CPU, GPU share,
+// memory, ports and socket rates. Wrong numbers become null and a pid that
+// cannot exist drops the row; names come out of the machine and lose their
+// markup like a GPU name does. The collector keeps no order of its own, so the
+// sort by CPU is repeated here, and the defensive cap only stops a collector
+// gone wrong from handing the panel an endless list.
 function readProcs(procs, cores) {
   var out = []
   if (!Array.isArray(procs)) return out
@@ -100,10 +101,13 @@ function readProcs(procs, cores) {
       pid: pid,
       name: plain(p.name),
       cpu: num(p.cpu, 0, cap),
+      // SM utilisation from the driver's process monitor, null when the
+      // driver does not list the pid.
+      gpu: num(p.gpu, 0, 100),
       memMb: num(p.memMb, 0, 1e7),
       memPct: num(p.memPct, 0, 100),
       // The ports the process listens on, comma separated.
-      ports: plain(p.ports).slice(0, 60),
+      ports: plain(p.ports).slice(0, 120),
       netUpKb: num(p.netUpKb, 0, 1e7),
       netDownKb: num(p.netDownKb, 0, 1e7)
     })
@@ -113,7 +117,7 @@ function readProcs(procs, cores) {
     var y = b.cpu === null ? -1 : b.cpu
     return y - x
   })
-  return out.slice(0, 12)
+  return out.slice(0, 2048)
 }
 
 // One bar per logical CPU on the CPU page. The collector caps and orders the

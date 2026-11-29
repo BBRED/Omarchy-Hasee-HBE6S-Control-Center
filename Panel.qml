@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -40,24 +41,85 @@ Panel {
   readonly property bool vertical: bar ? bar.vertical : false
 
   readonly property int pollSeconds: Math.max(1, Math.round(Number(setting("refreshIntervalSec", 3))))
-  // One poll costs an nvidia-smi call, so the bar reads every few seconds and
-  // only the open panel, which someone is actually looking at, reads twice as
-  // often.
-  readonly property int pollInterval: opened ? Math.max(600, pollSeconds * 500) : pollSeconds * 1000
+  // The same interval drives the bar and every panel page. What differs is
+  // the set of probes: each page collects only the figures it draws.
+  readonly property int pollInterval: pollSeconds * 1000
 
-  readonly property string barFigures: {
-    var v = String(setting("barFigures", "both"))
-    return v === "usage" || v === "temperature" ? v : "both"
+  // The probe groups sysstat knows how to leave out.
+  readonly property var allProbeGroups: ["cpu", "gpu", "fan", "memory", "disk",
+    "net", "battery", "display", "ec", "procs"]
+  // What each page draws. 0 overview, 1 CPU, 2 GPU, 3 memory, 4 disk,
+  // 5 network, 6 processes, 7 keyboard, 8 battery, 9 control center,
+  // 10 settings (which draws only the fan reader's state).
+  readonly property var tabProbeGroups: ({
+    0: ["cpu", "gpu", "fan", "memory", "disk", "net", "battery"],
+    1: ["cpu"],
+    2: ["gpu", "ec"],
+    3: ["memory"],
+    4: ["disk"],
+    5: ["net"],
+    6: ["cpu", "procs"],
+    7: ["ec"],
+    8: ["battery", "ec"],
+    9: ["ec", "display"],
+    10: ["fan"]
+  })
+  // What the bar's readout actually shows, switch by switch. With every switch
+  // off this is empty and a poll reads nothing at all.
+  readonly property var barProbeGroups: {
+    var groups = []
+    if (root.barCpu || root.barCpuTemp) groups.push("cpu")
+    if (root.barGpu || root.barGpuTemp) groups.push("gpu")
+    if (root.barFan) groups.push("fan")
+    if (root.barMemory) groups.push("memory")
+    if (root.barNetwork) groups.push("net")
+    return groups
   }
-  readonly property bool barUsage: barFigures !== "temperature"
-  readonly property bool barTemperature: barFigures !== "usage"
+  readonly property var probeGroups: {
+    var need = root.barProbeGroups.slice()
+    if (!root.opened) return need
+    var page = tabProbeGroups[root.tab]
+    if (!page) return need
+    for (var i = 0; i < page.length; i++)
+      if (need.indexOf(page[i]) === -1) need.push(page[i])
+    return need
+  }
+  readonly property string probeSkip: {
+    var skip = []
+    for (var i = 0; i < allProbeGroups.length; i++)
+      if (probeGroups.indexOf(allProbeGroups[i]) === -1) skip.push(allProbeGroups[i])
+    return skip.join(",")
+  }
+
+  // Usage and temperature have their own switches per component.
+  readonly property bool barCpuTemp: setting("barShowCpuTemp", true) !== false
+  readonly property bool barGpuTemp: setting("barShowGpuTemp", true) !== false
 
   readonly property var cpu: stats && stats.cpu ? stats.cpu : null
   readonly property var gpu: stats && stats.gpu ? stats.gpu : null
   readonly property var fan: stats && stats.fan ? stats.fan : null
   readonly property var fan2: stats && stats.fan2 ? stats.fan2 : null
   // The vendor control-center state from the root EC bridge, when it is run.
-  readonly property var ec: stats && stats.ec ? stats.ec : null
+  readonly property var ecRaw: stats && stats.ec ? stats.ec : null
+  // What the panel has just asked for, before the next poll confirms it: the
+  // buttons flip at once instead of after a full sampling round.
+  property var ecOverride: ({})
+  readonly property var ec: {
+    if (!ecRaw) return null
+    if (Object.keys(ecOverride).length === 0) return ecRaw
+    var merged = JSON.parse(JSON.stringify(ecRaw))
+    for (var k in ecOverride) {
+      if (k === "oc") {
+        if (merged.oc && ecOverride.oc) {
+          merged.oc = { core: ecOverride.oc.core !== undefined ? ecOverride.oc.core : merged.oc.core,
+                        mem: ecOverride.oc.mem !== undefined ? ecOverride.oc.mem : merged.oc.mem }
+        }
+        continue
+      }
+      merged[k] = ecOverride[k]
+    }
+    return merged
+  }
   readonly property var battery: stats && stats.battery ? stats.battery : null
   readonly property var lighting: root.ec && root.ec.lighting ? root.ec.lighting : null
   readonly property var lightZones: root.lighting ? root.lighting.zones : []
@@ -87,6 +149,15 @@ Panel {
   // amber, so the two series are told apart without a legend.
   readonly property color readColour: Qt.rgba(0.30, 0.80, 0.45, 1)
   readonly property color writeColour: Qt.rgba(0.98, 0.62, 0.18, 1)
+
+  // The bar's glyphs carry a hint of their subject's colour: enough to tell
+  // the groups apart at a glance, muted enough to sit in any theme.
+  readonly property color cpuIconColour: Qt.rgba(0.42, 0.72, 0.98, 1)      // blue
+  readonly property color gpuIconColour: Qt.rgba(0.64, 0.55, 0.94, 1)     // violet
+  readonly property color fanIconColour: Qt.rgba(0.55, 0.78, 0.90, 1)     // ice blue
+  readonly property color memoryIconColour: Qt.rgba(0.86, 0.69, 0.42, 1)  // sand
+  readonly property color netDownColour: readColour
+  readonly property color netUpColour: writeColour
   // Fan tachometers report no maximum, so the overview meters scale against
   // this fixed ceiling: 7300 rpm, the board's full-speed spec.
   readonly property real fanMaxRpm: 7300
@@ -104,6 +175,10 @@ Panel {
   readonly property var display: stats && stats.display ? stats.display : null
   // 0 standard, 1 eye shield, 2 night — derived from the night-light temperature.
   readonly property int displayMode: {
+    // The mode just picked wins until a sample reports the new temperature.
+    if (displayModeOverride === "standard") return 0
+    if (displayModeOverride === "eye") return 1
+    if (displayModeOverride === "night") return 2
     var t = root.display && root.display.temperature !== null ? root.display.temperature : 0
     if (t === 0 || t >= 6000) return 0
     return t >= 4500 ? 1 : 2
@@ -144,7 +219,9 @@ Panel {
     killProc.running = true
   }
 
+  property string displayModeOverride: ""
   function setDisplayMode(mode) {
+    displayModeOverride = mode
     displayProc.command = ["bash", displayModePath, mode]
     displayProc.running = true
   }
@@ -171,12 +248,15 @@ Panel {
   function setThermalMode(mode) {
     if (!root.ecWritable) return
     if (mode === 3 && root.ec && root.ec.power !== 3) return
+    ecOverride.mode = mode
     sendEcCommand("mode-" + mode)
   }
 
   function toggleFanFull() {
     if (!root.ec) return
-    sendEcCommand(root.ec.fanfull ? "fanfull-off" : "fanfull-on")
+    var turningOn = !root.ec.fanfull
+    ecOverride.fanfull = turningOn
+    sendEcCommand(turningOn ? "fanfull-on" : "fanfull-off")
   }
 
   readonly property var memory: stats && stats.memory ? stats.memory : null
@@ -365,6 +445,66 @@ Panel {
     return strings.t("values.rateMb").arg(numbered(value, value < 10 ? 1 : 0))
   }
 
+  // A fixed-width slot for a bar figure: the text sits right-aligned inside a
+  // box sized to the widest shape the slot can ever hold, measured once from
+  // that shape itself. The mark then never changes width as a reading gains
+  // or loses a digit.
+  // One framed group on the bar: icon and figures together in a single small
+  // box, like the shell's own tray chips. A fixed-width slot inside keeps the
+  // box from breathing as a reading gains or loses a digit: the slot is sized
+  // to the widest shape it can ever hold, measured once from that shape.
+  component MarkBox: Rectangle {
+    id: markBox
+    // The caller lays out its glyph and values inside the row.
+    default property alias content: contentRow.data
+    width: contentRow.implicitWidth + Style.space(12)
+    height: Style.space(20)
+    radius: Style.space(4)
+    color: Commons.Util.alpha(root.foreground, 0.05)
+    border.width: 1
+    border.color: Commons.Util.alpha(root.foreground, 0.14)
+    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+
+    Row {
+      id: contentRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+    }
+  }
+
+  // A fixed-width numeric slot for use inside a MarkBox: right-aligned,
+  // sized to the widest shape the slot can ever hold, measured from it.
+  component MarkSlot: Text {
+    id: markSlot
+    property string widest: ""
+    width: {
+      probe.text = widest
+      var w = probe.implicitWidth
+      probe.text = text
+      return Math.max(implicitWidth, w)
+    }
+    horizontalAlignment: Text.AlignRight
+    textFormat: Text.PlainText
+    Text { id: probe; visible: false; textFormat: Text.PlainText; font: markSlot.font }
+  }
+
+  // The figure text style shared by every box.
+  component MarkText: Text {
+    textFormat: Text.PlainText
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.body
+    font.bold: true
+    anchors.verticalCenter: parent.verticalCenter
+  }
+
+  // A short rate for the bar, where a whole "1.2 MB/s" does not fit.
+  function shortRate(kb) {
+    if (kb === null || kb === undefined) return ""
+    if (kb >= 1048576) return numbered(kb / 1048576, 1) + "G"
+    if (kb >= 1024) return numbered(kb / 1024, 1) + "M"
+    return numbered(kb, 0) + "K"
+  }
+
   function rateKb(value) {
     if (value === null || value === undefined) return "\u2014"
     if (value >= 1024) return root.rateMb(value / 1024)
@@ -414,84 +554,25 @@ Panel {
       .arg(numbered(root.memory.totalGb, 1))
   }
 
-  // -------------------------------------------------------------- tooltip
-
-  // Display columns of a string for the monospace tooltip: a CJK glyph takes
-  // two columns, everything else one.
-  function textColumns(text) {
-    var columns = 0
-    for (var i = 0; i < String(text).length; i++) {
-      var code = String(text).charCodeAt(i)
-      var wide = (code >= 0x1100 && code <= 0x115f)
-        || (code >= 0x2e80 && code <= 0xa4cf)
-        || (code >= 0xac00 && code <= 0xd7a3)
-        || (code >= 0xf900 && code <= 0xfaff)
-        || (code >= 0xfe30 && code <= 0xfe4f)
-        || (code >= 0xff00 && code <= 0xff60)
-        || (code >= 0xffe0 && code <= 0xffe6)
-      columns += wide ? 2 : 1
-    }
-    return columns
-  }
-
-  function alignedLines(pairs) {
-    var width = 0
-    for (var i = 0; i < pairs.length; i++)
-      width = Math.max(width, root.textColumns(pairs[i][0]))
-    var lines = []
-    for (var j = 0; j < pairs.length; j++) {
-      var pad = ""
-      for (var k = root.textColumns(pairs[j][0]); k < width; k++) pad += " "
-      lines.push(pairs[j][0] + pad + "  " + pairs[j][1])
-    }
-    return lines.join("\n")
-  }
-
-  readonly property string tooltipText: {
-    var _lang = strings.language
-    if (root.stats === null || !root.sampled) {
-      return root.readFailed ? strings.t("tooltip.failed") : strings.t("tooltip.reading")
-    }
-    var pairs = []
-    var cpuParts = []
-    if (root.cpu && root.cpu.usage !== null && root.barUsage) cpuParts.push(percent(root.cpu.usage))
-    if (root.cpu && root.cpu.temp !== null) cpuParts.push(celsius(root.cpu.temp))
-    if (cpuParts.length > 0) pairs.push([strings.t("name.cpu"), cpuParts.join(" \u00B7 ")])
-
-    var gpuParts = []
-    if (root.gpu && root.gpu.usage !== null && root.barUsage) gpuParts.push(percent(root.gpu.usage))
-    if (root.gpu && root.gpu.temp !== null) gpuParts.push(celsius(root.gpu.temp))
-    if (root.gpu && root.gpu.power !== null) gpuParts.push(watts(root.gpu.power))
-    if (gpuParts.length > 0) pairs.push([strings.t("name.gpu"), gpuParts.join(" \u00B7 ")])
-
-    if (root.fan) {
-      var fanName = root.fan2 ? strings.t("name.fan1") : strings.t("name.fan")
-      pairs.push([fanName, strings.t("values.rpm").arg(numbered(root.fan.rpm, 0))])
-    }
-    if (root.fan2) pairs.push([strings.t("name.fan2"), strings.t("values.rpm").arg(numbered(root.fan2.rpm, 0))])
-    if (root.memory && root.memory.usage !== null) {
-      var memText = strings.t("values.memoryUsage")
-        .arg(percent(root.memory.usage))
-        .arg(root.memory.usedGb === null ? "\u2014" : numbered(root.memory.usedGb, 1))
-        .arg(root.memory.totalGb === null ? "\u2014" : numbered(root.memory.totalGb, 1))
-      pairs.push([strings.t("name.memory"), memText])
-    }
-    if (pairs.length === 0) return strings.t("tooltip.failed")
-    return root.alignedLines(pairs)
-  }
-
   // ---------------------------------------------------------------- mark
 
-  readonly property bool cpuUsageShown: root.barUsage && root.cpu !== null && root.cpu.usage !== null
-  readonly property bool cpuTempShown: root.barTemperature && root.cpu !== null && root.cpu.temp !== null
-  readonly property bool gpuUsageShown: root.barUsage && root.gpu !== null && root.gpu.usage !== null
-  readonly property bool gpuTempShown: root.barTemperature && root.gpu !== null && root.gpu.temp !== null
+  readonly property bool cpuUsageShown: root.barCpu && root.cpu !== null && root.cpu.usage !== null
+  readonly property bool cpuTempShown: root.barCpuTemp && root.cpu !== null && root.cpu.temp !== null
+  readonly property bool gpuUsageShown: root.barGpu && root.gpu !== null && root.gpu.usage !== null
+  readonly property bool gpuTempShown: root.barGpuTemp && root.gpu !== null && root.gpu.temp !== null
   // The two components can be switched off on their own from the settings page.
   readonly property bool barCpu: setting("barShowCpu", true) !== false
   readonly property bool barGpu: setting("barShowGpu", true) !== false
-  readonly property bool cpuGroupShown: barCpu && (cpuUsageShown || cpuTempShown)
-  readonly property bool gpuGroupShown: barGpu && (gpuUsageShown || gpuTempShown)
-  readonly property bool markShown: cpuGroupShown || gpuGroupShown
+  readonly property bool barFan: setting("barShowFan", true) !== false
+  readonly property bool barMemory: setting("barShowMemory", true) !== false
+  readonly property bool barNetwork: setting("barShowNetwork", true) !== false
+  readonly property bool cpuGroupShown: cpuUsageShown || cpuTempShown
+  readonly property bool gpuGroupShown: gpuUsageShown || gpuTempShown
+  readonly property bool fanShown: barFan && root.fan !== null && typeof root.fan.rpm === "number"
+  readonly property bool memoryShown: barMemory && root.memory !== null && root.memory.usage !== null
+  readonly property bool netShown: barNetwork && root.net !== null
+    && (root.net.rxKb !== null || root.net.txKb !== null)
+  readonly property bool markShown: cpuGroupShown || gpuGroupShown || fanShown || memoryShown || netShown
 
   readonly property real markWidth: Math.max(Style.bar.iconSlot, markRow.implicitWidth + Style.space(10))
 
@@ -599,14 +680,9 @@ Panel {
     // Selecting the keyboard page also asks the bridge for the zone values,
     // since reading them costs a report to the controller.
     // The settings page and a keybinding both go through these two.
-    function tooltip(): string { return root.tooltipText || "" }
     function setRefresh(seconds: string): string {
       var n = Math.max(1, Math.min(60, parseInt(seconds, 10) || 0))
       return String(root.saveSetting("refreshIntervalSec", n))
-    }
-    function setBarFigure(mode: string): string {
-      var m = ["both", "usage", "temperature"].indexOf(String(mode)) !== -1 ? String(mode) : "both"
-      return String(root.saveSetting("barFigures", m))
     }
     function setTab(index: string): string {
       root.tab = Math.max(0, Math.min(10, parseInt(index, 10) || 0))
@@ -629,7 +705,11 @@ Panel {
 
   Process {
     id: proc
-    command: [root.scriptPath]
+    // Only the groups this page (plus the bar) draws. The interval is the
+    // same in both states; only the probes differ.
+    command: root.probeSkip.length > 0
+      ? [root.scriptPath, "--skip", root.probeSkip]
+      : [root.scriptPath]
     stdout: StdioCollector {
       id: procOut
       waitForEnd: true
@@ -686,6 +766,30 @@ Panel {
       }
       root.netRateHistory = netMap
 
+      // A fresh reading confirms or corrects what the buttons assumed. The
+      // override stays until the bridge has actually applied the change, so a
+      // sample taken before the 1.5 s bridge tick does not flip the button
+      // back for one round.
+      if (root.ecOverride && Object.keys(root.ecOverride).length > 0) {
+        var fresh = parsed && parsed.ec ? parsed.ec : null
+        var settled = true
+        for (var k in root.ecOverride) {
+          if (k === "oc") {
+            var want = root.ecOverride.oc
+            var got = fresh && fresh.oc ? fresh.oc : null
+            if (got
+              && (want.core === undefined || got.core === want.core)
+              && (want.mem === undefined || got.mem === want.mem)) continue
+            settled = false
+            continue
+          }
+          if (fresh && fresh[k] === root.ecOverride[k]) continue
+          settled = false
+        }
+        if (settled) root.ecOverride = {}
+      }
+      // The display override lives until its own process exits, which is when
+      // hyprsunset has taken the new temperature.
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
@@ -703,10 +807,15 @@ Panel {
 
   onPollIntervalChanged: poll.restart()
 
+  // Switching pages changes what the next poll collects, so read once right
+  // away instead of leaving the new page empty for an interval.
+  onTabChanged: if (root.opened) Qt.callLater(root.refresh)
+
   // Opening the panel is a request for the current picture, not the one the
-  // bar last fetched.
+  // bar last fetched. Deferred a turn so the command binding has already
+  // switched back to the full scan (the bar polls run it with --light).
   onOpenedChanged: {
-    if (opened) refresh()
+    if (opened) Qt.callLater(root.refresh)
   }
 
   // ---------------------------------------------------------------- mark UI
@@ -719,13 +828,16 @@ Panel {
     labelVisible: false
     hasVisualContent: true
     fixedWidth: root.vertical ? -1 : root.markWidth
-    tooltipText: root.tooltipText
+    // The hover tip just names the control center; the panel carries the
+    // live readings, not the tooltip.
+    tooltipText: strings.t("panel.title")
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.refreshAll()
       else root.toggle()
     }
 
-    // Horizontal bar: glyph, usage, temperature per component.
+    // Horizontal bar: one framed chip per component, its glyph and figures
+    // inside, so the readout reads as a row of labelled tiles.
     Row {
       id: markRow
       visible: !root.vertical
@@ -733,24 +845,34 @@ Panel {
       spacing: root.groupSpacing
       scale: button.pressScale
 
-      Row {
-        id: cpuGroup
-        visible: root.cpuGroupShown
-        spacing: Style.space(3)
-        anchors.verticalCenter: parent.verticalCenter
+      // The control-center mark leads the readout, so the widget still reads
+      // as "open the panel" whatever the switches below are set to.
+      MarkBox {
+        Text {
+          textFormat: Text.PlainText
+          text: "\uDB82\uDE07"   // U+F0A07 nf-md-monitor_dashboard
+          color: Commons.Color.accent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
 
+      // CPU: chip glyph, usage, temperature in one box.
+      MarkBox {
+        visible: root.cpuGroupShown
         Text {
           textFormat: Text.PlainText
           text: "\uf2db"
-          color: Commons.Util.alpha(root.foreground, 0.55)
+          color: root.cpuIconColour
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           anchors.verticalCenter: parent.verticalCenter
         }
 
-        Text {
-          textFormat: Text.PlainText
+        MarkSlot {
           visible: root.cpuUsageShown
+          widest: "100%"
           text: root.cpuUsageShown ? root.percent(root.cpu.usage) : ""
           color: Model.level(root.cpu ? root.cpu.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
           font.family: root.fontFamily
@@ -761,9 +883,9 @@ Panel {
           Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
         }
 
-        Text {
-          textFormat: Text.PlainText
+        MarkSlot {
           visible: root.cpuTempShown
+          widest: "100\u00B0"
           text: root.cpuTempShown ? root.degree(root.cpu.temp) : ""
           color: root.heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
           font.family: root.fontFamily
@@ -774,24 +896,21 @@ Panel {
         }
       }
 
-      Row {
-        id: gpuGroup
+      // GPU: display glyph, usage, temperature in one box.
+      MarkBox {
         visible: root.gpuGroupShown
-        spacing: Style.space(3)
-        anchors.verticalCenter: parent.verticalCenter
-
         Text {
           textFormat: Text.PlainText
           text: "\uf108"
-          color: Commons.Util.alpha(root.foreground, 0.55)
+          color: root.gpuIconColour
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           anchors.verticalCenter: parent.verticalCenter
         }
 
-        Text {
-          textFormat: Text.PlainText
+        MarkSlot {
           visible: root.gpuUsageShown
+          widest: "100%"
           text: root.gpuUsageShown ? root.percent(root.gpu.usage) : ""
           color: Model.level(root.gpu ? root.gpu.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
           font.family: root.fontFamily
@@ -802,9 +921,9 @@ Panel {
           Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
         }
 
-        Text {
-          textFormat: Text.PlainText
+        MarkSlot {
           visible: root.gpuTempShown
+          widest: "100\u00B0"
           text: root.gpuTempShown ? root.degree(root.gpu.temp) : ""
           color: root.heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
           font.family: root.fontFamily
@@ -812,6 +931,101 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
 
           Behavior on color { ColorAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+        }
+      }
+
+      // Fans: the two tachometers in one box.
+      MarkBox {
+        visible: root.fanShown
+        Text {
+          textFormat: Text.PlainText
+          text: "\uDB80\uDE10"   // U+F0210 nf-md-fan
+          color: root.fanIconColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        MarkSlot {
+          widest: "9999"
+          text: root.fanShown ? numbered(root.fan.rpm, 0) : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
+
+      // Memory: the chip glyph beside the usage.
+      MarkBox {
+        visible: root.memoryShown
+        Text {
+          textFormat: Text.PlainText
+          text: "\uDB80\uDF5B"   // U+F035B nf-md-memory
+          color: root.memoryIconColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        MarkSlot {
+          widest: "100%"
+          text: root.memoryShown ? root.percent(root.memory.usage) : ""
+          color: Model.level(root.memory ? root.memory.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
+
+      // Network: the globe, then the two directions with their arrows.
+      MarkBox {
+        visible: root.netShown
+        Text {
+          textFormat: Text.PlainText
+          text: "\uf0ac"
+          color: root.netDownColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          text: "\u2193"
+          color: root.netDownColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        MarkSlot {
+          widest: "999M"
+          text: root.netShown ? root.shortRate(root.net ? root.net.rxKb : null) : ""
+          color: Commons.Util.alpha(root.foreground, 0.85)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          text: "\u2191"
+          color: root.netUpColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        MarkSlot {
+          widest: "999M"
+          text: root.netShown ? root.shortRate(root.net ? root.net.txKb : null) : ""
+          color: Commons.Util.alpha(root.foreground, 0.85)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
         }
       }
     }
@@ -823,6 +1037,15 @@ Panel {
       anchors.centerIn: parent
       spacing: Style.space(1)
       scale: button.pressScale
+
+      Text {
+        textFormat: Text.PlainText
+        text: "\uDB82\uDE07"   // U+F0A07 nf-md-monitor_dashboard
+        color: Commons.Color.accent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        anchors.horizontalCenter: parent.horizontalCenter
+      }
 
       Text {
         textFormat: Text.PlainText
@@ -844,6 +1067,7 @@ Panel {
         anchors.horizontalCenter: parent.horizontalCenter
       }
     }
+
   }
 
   // --------------------------------------------------------------- panel
@@ -855,26 +1079,41 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(430))
+    contentWidth: panel.fittedContentWidth(root.tab === 6 ? Style.space(680) : Style.space(560))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      // While the process search box holds focus its keys are text, not
+      // panel shortcuts: typing "j" must not scroll the list.
+      blocked: procSearch.activeFocus
       // The card is capped to what the screen can show; the rest scrolls, so a
       // section at the bottom is never simply unreachable.
       readonly property real fullHeight: column.implicitHeight
       implicitHeight: Math.min(fullHeight, Math.max(Style.space(320), panel.availableCardHeight - Style.space(24)))
+
+      // j/k and the arrow keys scroll the open page. The process table scrolls
+      // inside its own list; every other page scrolls the card itself.
+      function scrollRows(delta) {
+        if (root.tab === 6) {
+          procList.contentY = Math.max(0,
+            Math.min(procList.contentHeight - procList.height, procList.contentY + delta))
+        } else {
+          flick.contentY = Math.max(0,
+            Math.min(flick.contentHeight - flick.height, flick.contentY + delta))
+        }
+      }
+
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
-        if (dy !== 0) flick.contentY = Math.max(0,
-          Math.min(flick.contentHeight - flick.height, flick.contentY + dy * Style.space(48)))
+        if (dy !== 0) scrollRows(dy * Style.space(48))
       }
       onTextKey: function(text, modifiers) {
         if (text === "r" || text === "R") root.refreshAll()
-        if (text === "j") flick.contentY = Math.min(flick.contentHeight - flick.height, flick.contentY + Style.space(48))
-        if (text === "k") flick.contentY = Math.max(0, flick.contentY - Style.space(48))
+        if (text === "j") scrollRows(Style.space(48))
+        if (text === "k") scrollRows(-Style.space(48))
       }
 
       Flickable {
@@ -884,6 +1123,14 @@ Panel {
         contentHeight: column.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+
+        // A click anywhere outside a text input hands the keys back to the
+        // panel, so the search box drops its highlight and caret. The tap
+        // handler coexists with flicking; the input itself eats its own
+        // clicks, so focusing the box never goes through here.
+        TapHandler {
+          onTapped: keyCatcher.forceActiveFocus()
+        }
 
         Text {
           // Only meaningful when the card is shorter than its content.
@@ -1602,11 +1849,18 @@ Panel {
           }
 
           ToggleRow {
+            id: ocToggle
             visible: root.ec && root.ec.oc !== null
             label: strings.t("cc.oc")
+            helpText: strings.t("cc.ocHint")
             value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
-            onToggled: root.sendEcCommand(root.ec.oc && root.ec.oc.core > 0 ? "oc-off" : "oc-on")
+            onToggled: {
+              var turningOn = !(root.ec && root.ec.oc && root.ec.oc.core > 0)
+              ecOverride.oc = { core: turningOn ? 100 : 0, mem: turningOn ? 400 : 0 }
+              root.sendEcCommand(turningOn ? "oc-on" : "oc-off")
+            }
           }
+
         }
 
         // ---------- Display ----------
@@ -2028,59 +2282,283 @@ Panel {
           spacing: Style.space(6)
           visible: root.tab === 6
 
-          // The column widths of the table, shared by the header and the rows.
-          readonly property real nameWidth: Style.space(78)
-          readonly property real cpuWidth: Style.space(42)
-          readonly property real memWidth: Style.space(54)
-          readonly property real portWidth: Style.space(74)
-          readonly property real netWidth: Style.space(72)
+          // What the search box is filtering by right now.
+          property string procQuery: ""
 
-          PanelSeparator { foreground: root.foreground }
+          // No auto-focus: the search box lights up only once it actually
+          // holds focus (a click, or Tab into it). Until then the panel's
+          // j/k/r shortcuts keep working. Leaving the page hands the focus
+          // back to the key catcher.
+          onVisibleChanged: {
+            if (!visible) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+          }
+
+          // The column widths of the table, shared by the header and the rows:
+          // name, CPU, GPU, memory, ports, download, upload, then the kill
+          // button. The process page widens the card to fit them.
+          readonly property real nameWidth: Style.space(84)
+          readonly property real cpuWidth: Style.space(56)
+          readonly property real gpuWidth: Style.space(56)
+          readonly property real memWidth: Style.space(68)
+          readonly property real portWidth: Style.space(120)
+          readonly property real downWidth: Style.space(80)
+          readonly property real upWidth: Style.space(80)
+          readonly property real killWidth: Style.space(56)
+
+          // The rows scroll inside their own ListView with a scrollbar, so
+          // the page stays about as tall as the overview instead of filling
+          // the screen.
+          readonly property real rowHeight: Style.space(22)
+          readonly property real listMaxHeight: Style.space(260)
+
+          // How the rows are ordered: a column key, then a direction. The
+          // same header sorts again the other way on a second click. The
+          // process page opens sorted by name.
+          property string sortKey: "name"
+          property bool sortAsc: true
+
+          readonly property var sorters: ({
+            name: function(p) { return p.name.toLowerCase() },
+            cpu: function(p) { return p.cpu === null ? -1 : p.cpu },
+            gpu: function(p) { return p.gpu === null ? -1 : p.gpu },
+            mem: function(p) { return p.memMb === null ? -1 : p.memMb },
+            ports: function(p) { return p.ports !== "" ? 1 : 0 },
+            down: function(p) { return p.netDownKb === null ? -1 : p.netDownKb },
+            up: function(p) { return p.netUpKb === null ? -1 : p.netUpKb }
+          })
+
+          readonly property var sortedProcs: {
+            var rows = root.procs.slice()
+            // Name, PID and listening port all match the same query, so
+            // "chrome", a bare PID and a port number are one search box.
+            var query = procQuery.trim().toLowerCase()
+            if (query !== "") {
+              rows = rows.filter(function(p) {
+                return p.name.toLowerCase().indexOf(query) !== -1
+                  || String(p.pid).indexOf(query) !== -1
+                  || String(p.ports).toLowerCase().indexOf(query) !== -1
+              })
+            }
+            var fn = sorters[sortKey]
+            if (fn) {
+              rows.sort(function(a, b) {
+                var x = fn(a), y = fn(b)
+                if (x === y) return 0
+                var r = x < y ? -1 : 1
+                return sortAsc ? r : -r
+              })
+            }
+            return rows
+          }
+
+          // The rows live in a ListModel and are updated in place. Replacing
+          // a JS array every poll would rebuild every delegate and yank the
+          // list back to the top in the middle of a scroll.
+          ListModel { id: procModel }
+
+          function rowFields(p) {
+            // ListModel drops a null member and never creates a role for it,
+            // which would leave the delegate's required properties unbound.
+            // Every numeric field is >= 0 when read, so -1 marks "no reading".
+            return {
+              pid: p.pid, name: p.name,
+              cpu: p.cpu === null ? -1 : p.cpu,
+              gpu: p.gpu === null ? -1 : p.gpu,
+              memMb: p.memMb === null ? -1 : p.memMb,
+              ports: p.ports,
+              netUpKb: p.netUpKb === null ? -1 : p.netUpKb,
+              netDownKb: p.netDownKb === null ? -1 : p.netDownKb
+            }
+          }
+
+          function syncProcModel() {
+            var rows = sortedProcs
+            // Whether the view is parked at the end, read before the model
+            // changes: layout after the change nudges contentY, which would
+            // otherwise look like the user scrolled away from the bottom.
+            var wasAtBottom = procList && procList.height > 0 &&
+              procList.contentY >= procList.contentHeight - procList.height - 2
+            // Empty cache (first sample, or a fully replaced list): plain fill.
+            if (procModel.count === 0) {
+              for (var a = 0; a < rows.length; a++) procModel.append(rowFields(rows[a]))
+              return
+            }
+            // Drop the rows whose process has gone.
+            var wanted = {}
+            for (var i = 0; i < rows.length; i++) wanted[rows[i].pid] = true
+            for (var r = procModel.count - 1; r >= 0; r--) {
+              if (!wanted[procModel.get(r).pid]) procModel.remove(r)
+            }
+            // Then walk the target order: move a row into place, insert a new
+            // one, or update the figures of the row already there. None of
+            // these rebuilds a delegate, which is what made the table blink
+            // whenever a process started or stopped.
+            var at = {}
+            for (var j = 0; j < procModel.count; j++) at[procModel.get(j).pid] = j
+            for (var pos = 0; pos < rows.length; pos++) {
+              var row = rows[pos]
+              var cur = at[row.pid]
+              if (cur === undefined) {
+                procModel.insert(pos, rowFields(row))
+                for (var k1 in at) if (at[k1] >= pos) at[k1] += 1
+                at[row.pid] = pos
+              } else if (cur !== pos) {
+                procModel.move(cur, pos, 1)
+                if (cur < pos) {
+                  for (var k2 in at) if (at[k2] > cur && at[k2] <= pos) at[k2] -= 1
+                } else {
+                  for (var k3 in at) if (at[k3] >= pos && at[k3] < cur) at[k3] += 1
+                }
+                at[row.pid] = pos
+              }
+              procModel.set(pos, rowFields(row))
+            }
+            // A shorter list (processes exiting) can leave contentY past the
+            // new end, which draws a blank page under a bar that no longer
+            // matches; a longer one must keep a view that was at the bottom
+            // at the bottom. Fix both once the layout settles.
+            Qt.callLater(function() {
+              if (!procList) return
+              var maxY = Math.max(0, procList.contentHeight - procList.height)
+              if (procList.contentY > maxY || wasAtBottom) procList.contentY = maxY
+            })
+          }
+
+          onSortedProcsChanged: syncProcModel()
+          Component.onCompleted: syncProcModel()
+
+          function headerClicked(key) {
+            if (key === "kill") return  // the action column does not sort
+            if (sortKey === key) sortAsc = !sortAsc
+            else { sortKey = key; sortAsc = key === "name" }
+          }
+
+          PanelSeparator { id: procSep; foreground: root.foreground }
 
           PanelSectionHeader {
+            id: procHeader
             text: strings.t("proc.title")
             foreground: root.foreground
             fontFamily: root.fontFamily
           }
 
-          Text {
+          // Search box at the top of the page: filters by name, PID or
+          // listening port as you type. FilterInput is a TextInput, so input
+          // methods (fcitx5) work here too.
+          Rectangle {
+            id: procSearchBox
             width: parent.width
-            visible: root.procs.length === 0
+            height: Style.space(26)
+            radius: Style.space(4)
+            color: Commons.Util.alpha(root.foreground, procSearch.activeFocus ? 0.10 : 0.05)
+            // Focus is loud on purpose: an accent border two pixels wide and
+            // a brighter fill make it obvious the next keystrokes go here.
+            border.width: procSearch.activeFocus ? 2 : 1
+            border.color: procSearch.activeFocus
+              ? Commons.Color.accent
+              : Commons.Util.alpha(root.foreground, 0.16)
+
+            Behavior on border.color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+
+            // The whole frame focuses the input, not just the text run: this
+            // sits under the input, which keeps its own clicks.
+            MouseArea {
+              anchors.fill: parent
+              onClicked: procSearch.forceActiveFocus()
+            }
+
+            Text {
+              id: procSearchGlyph
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "\uf002"
+              color: procSearch.activeFocus ? Commons.Color.accent : Commons.Util.alpha(root.foreground, 0.55)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            FilterInput {
+              id: procSearch
+              focus: false
+              anchors.left: procSearchGlyph.right
+              anchors.leftMargin: Style.space(6)
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              onTextChanged: procColumn.procQuery = text
+              // Escape or Enter hands the keys back to the panel, so j/k
+              // scroll again and a second Escape closes the card as usual.
+              Keys.onEscapePressed: function(event) {
+                keyCatcher.forceActiveFocus()
+                event.accepted = true
+              }
+              Keys.onReturnPressed: function(event) {
+                keyCatcher.forceActiveFocus()
+                event.accepted = true
+              }
+              Keys.onEnterPressed: function(event) {
+                keyCatcher.forceActiveFocus()
+                event.accepted = true
+              }
+            }
+
+            Text {
+              anchors.fill: procSearch
+              verticalAlignment: Text.AlignVCenter
+              visible: procSearch.text.length === 0 && !procSearch.preeditText
+              textFormat: Text.PlainText
+              text: strings.t("proc.search")
+              color: Commons.Util.alpha(root.foreground, 0.45)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            id: procEmptyText
+            width: parent.width
+            visible: procColumn.sortedProcs.length === 0
             textFormat: Text.PlainText
-            text: strings.t("proc.empty")
+            text: root.procs.length === 0 ? strings.t("proc.empty") : strings.t("proc.noMatches")
             color: Commons.Util.alpha(root.foreground, 0.6)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
           }
-
-          // A table like a spreadsheet: a header row and one boxed cell per
-          // column, so every figure sits in its own frame.
-          Column {
-            width: parent.width
+          // The header: one cell per column, a click sorts by that column.
+          Row {
+            id: procHeaderRow
+            width: parent.width - Style.space(10)
             spacing: Style.space(2)
-            visible: root.procs.length > 0
+            visible: procColumn.sortedProcs.length > 0
 
-            // Header row.
-            Row {
-              width: parent.width
-              spacing: Style.space(2)
-
-              Repeater {
-                model: [
-                  { label: strings.t("proc.colName"), width: procColumn.nameWidth, align: Text.AlignLeft },
-                  { label: strings.t("proc.colCpu"), width: procColumn.cpuWidth, align: Text.AlignRight },
-                  { label: strings.t("proc.colMem"), width: procColumn.memWidth, align: Text.AlignRight },
-                  { label: strings.t("proc.colPorts"), width: procColumn.portWidth, align: Text.AlignLeft },
-                  { label: strings.t("proc.colNet"), width: procColumn.netWidth, align: Text.AlignRight }
-                ]
+            Repeater {
+              model: [
+                { key: "name", label: strings.t("proc.colName"), width: procColumn.nameWidth, align: Text.AlignLeft },
+                { key: "cpu", label: strings.t("proc.colCpu"), width: procColumn.cpuWidth, align: Text.AlignRight },
+                { key: "gpu", label: strings.t("proc.colGpu"), width: procColumn.gpuWidth, align: Text.AlignRight },
+                { key: "mem", label: strings.t("proc.colMem"), width: procColumn.memWidth, align: Text.AlignRight },
+                { key: "ports", label: strings.t("proc.colPorts"), width: procColumn.portWidth, align: Text.AlignLeft },
+                { key: "down", label: strings.t("proc.colDown"), width: procColumn.downWidth, align: Text.AlignRight },
+                { key: "up", label: strings.t("proc.colUp"), width: procColumn.upWidth, align: Text.AlignRight },
+                { key: "kill", label: strings.t("proc.kill"), width: procColumn.killWidth, align: Text.AlignRight }
+              ]
 
                 Rectangle {
+                  id: headerCell
                   required property var modelData
                   width: modelData.width
                   height: Style.space(18)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(root.foreground, 0.10)
+                  color: procColumn.sortKey === modelData.key
+                    ? Commons.Util.alpha(root.foreground, 0.18)
+                    : Commons.Util.alpha(root.foreground, 0.10)
                   border.width: 1
                   border.color: Commons.Util.alpha(root.foreground, 0.16)
 
@@ -2089,30 +2567,74 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: modelData.label
-                    horizontalAlignment: modelData.align
+                    text: headerCell.modelData.label
+                      + (procColumn.sortKey === headerCell.modelData.key
+                        ? (procColumn.sortAsc ? " \u2191" : " \u2193") : "")
+                    horizontalAlignment: headerCell.modelData.align
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
-                    color: Commons.Util.alpha(root.foreground, 0.65)
+                    color: procColumn.sortKey === headerCell.modelData.key
+                      ? root.foreground
+                      : Commons.Util.alpha(root.foreground, 0.65)
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: true
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      keyCatcher.forceActiveFocus()
+                      procColumn.headerClicked(headerCell.modelData.key)
+                    }
                   }
                 }
               }
             }
 
-            // One row per process.
-            Repeater {
-              model: root.procs
+          // One row per process. A ListView, not a Repeater: the full process
+          // table is hundreds of rows and only the visible ones are built.
+          // The scrollbar is drawn here rather than as a control: the default
+          // ScrollBar style draws nothing legible on the dark card.
+          Item {
+            id: procArea
+            width: parent.width
+            visible: procModel.count > 0
+            height: Math.min(procModel.count * (procColumn.rowHeight + Style.space(2)),
+              procColumn.listMaxHeight)
 
-              Row {
-                id: procRow
-                required property var modelData
-                width: parent.width
-                spacing: Style.space(2)
+            ListView {
+              id: procList
+              anchors.fill: parent
+              anchors.rightMargin: Style.space(10)
+              clip: true
+              spacing: Style.space(2)
+              boundsBehavior: Flickable.StopAtBounds
+              interactive: contentHeight > height
+              // Updated in place by syncProcModel(), never swapped out, so a
+              // poll cannot reset the scroll position.
+              model: procModel
 
-                // The process name.
+              // The list owns its presses for flicking, so the parent's tap
+              // handler never sees a click on a row; take focus back here.
+              TapHandler {
+                onTapped: keyCatcher.forceActiveFocus()
+              }
+
+              delegate: Row {
+              id: procRow
+              required property int pid
+              required property string name
+              required property real cpu
+              required property real gpu
+              required property real memMb
+              required property string ports
+              required property real netUpKb
+              required property real netDownKb
+              width: procList.width
+              spacing: Style.space(2)
+
                 Rectangle {
                   width: procColumn.nameWidth
                   height: Style.space(22)
@@ -2126,7 +2648,7 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: procRow.modelData.name
+                    text: procRow.name
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     color: root.foreground
@@ -2135,7 +2657,6 @@ Panel {
                   }
                 }
 
-                // CPU share of one core.
                 Rectangle {
                   width: procColumn.cpuWidth
                   height: Style.space(22)
@@ -2149,7 +2670,7 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: procRow.modelData.cpu !== null ? numbered(procRow.modelData.cpu, 1) + "%" : "\u2014"
+                    text: procRow.cpu >= 0 ? numbered(procRow.cpu, 1) + "%" : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     color: Commons.Util.alpha(root.foreground, 0.75)
@@ -2158,7 +2679,29 @@ Panel {
                   }
                 }
 
-                // Resident memory.
+                Rectangle {
+                  width: procColumn.gpuWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.gpu >= 0
+                      ? numbered(procRow.gpu, 0) + "%" : "\u2014"
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: Commons.Util.alpha(root.foreground, 0.75)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
                 Rectangle {
                   width: procColumn.memWidth
                   height: Style.space(22)
@@ -2172,7 +2715,7 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: procRow.modelData.memMb !== null ? strings.t("values.mb").arg(numbered(procRow.modelData.memMb, 0)) : "\u2014"
+                    text: procRow.memMb >= 0 ? strings.t("values.mb").arg(numbered(procRow.memMb, 0)) : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     color: Commons.Util.alpha(root.foreground, 0.75)
@@ -2181,12 +2724,13 @@ Panel {
                   }
                 }
 
-                // The ports the process listens on.
                 Rectangle {
                   width: procColumn.portWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  color: procRow.ports !== ""
+                    ? Commons.Util.alpha(root.foreground, 0.09)
+                    : Commons.Util.alpha(root.foreground, 0.05)
                   border.width: 1
                   border.color: Commons.Util.alpha(root.foreground, 0.12)
 
@@ -2195,18 +2739,20 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: procRow.modelData.ports !== "" ? procRow.modelData.ports : "\u2014"
+                    // Several ports are shown whole: the column is as wide as
+                    // the list needs and the text shrinks instead of eliding.
+                    text: procRow.ports !== "" ? procRow.ports : "\u2014"
                     verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Style.font.caption - 2
                     color: Commons.Util.alpha(root.foreground, 0.7)
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
 
-                // Upload and download for this process.
                 Rectangle {
-                  width: procColumn.netWidth
+                  width: procColumn.downWidth
                   height: Style.space(22)
                   radius: Style.space(4)
                   color: Commons.Util.alpha(root.foreground, 0.05)
@@ -2218,24 +2764,109 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: {
-                      var up = procRow.modelData.netUpKb
-                      var down = procRow.modelData.netDownKb
-                      if (up === null || down === null || (up === 0 && down === 0)) return "\u2014"
-                      return "\u2191 " + root.rateKb(up) + "  \u2193 " + root.rateKb(down)
-                    }
+                    text: procRow.netDownKb >= 0 && procRow.netDownKb > 0
+                      ? "\u2193 " + root.rateKb(procRow.netDownKb) : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
-                    color: Commons.Util.alpha(root.foreground, 0.75)
+                    color: procRow.netDownKb >= 0 && procRow.netDownKb > 0
+                      ? root.readColour : Commons.Util.alpha(root.foreground, 0.75)
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
+
+                Rectangle {
+                  width: procColumn.upWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.netUpKb >= 0 && procRow.netUpKb > 0
+                      ? "\u2191 " + root.rateKb(procRow.netUpKb) : "\u2014"
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: procRow.netUpKb >= 0 && procRow.netUpKb > 0
+                      ? root.writeColour : Commons.Util.alpha(root.foreground, 0.75)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // The kill action is a real button, not a cell: the helper
+                // refuses PID 1, kernel threads and other users' processes.
+                Button {
+                  width: procColumn.killWidth
+                  height: procColumn.rowHeight
+                  text: strings.t("proc.kill")
+                  fontSize: Style.font.caption
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  onClicked: {
+                    keyCatcher.forceActiveFocus()
+                    root.killProcess(procRow.pid)
+                  }
+                }
+              }
+            }
+
+            // The scrollbar, in the shell's own colours: a 4px thumb over a
+            // quiet track, and a press or drag on it moves the list. It hides
+            // itself when every row fits.
+            Item {
+              id: procScrollBar
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: Style.space(6)
+              // Count-based, not contentHeight-based: a model rebuild zeroes
+              // contentHeight for a beat and would make the bar flicker.
+              visible: procModel.count * (procColumn.rowHeight + Style.space(2))
+                > procColumn.listMaxHeight
+
+              readonly property real contentHeight: Math.max(1, procList.contentHeight)
+              readonly property real thumbHeight: Math.max(Style.space(20),
+                height * Math.min(1, procList.height / contentHeight))
+
+              Rectangle {
+                width: parent.width
+                height: procScrollBar.thumbHeight
+                radius: width / 2
+                color: Commons.Util.alpha(root.foreground, procScrollDrag.pressed ? 0.75 : 0.55)
+                y: (procScrollBar.height - height) * Math.max(0, Math.min(1,
+                  procList.contentY / Math.max(1, procScrollBar.contentHeight - procList.height)))
+              }
+
+              MouseArea {
+                id: procScrollDrag
+                anchors.fill: parent
+                // The thumb follows the pointer: its centre maps to contentY.
+                function jumpTo(mouseY) {
+                  var maxY = procScrollBar.contentHeight - procList.height
+                  if (maxY <= 0) return
+                  var travel = Math.max(1, procScrollBar.height - procScrollBar.thumbHeight)
+                  var frac = Math.max(0, Math.min(1,
+                    (mouseY - procScrollBar.thumbHeight / 2) / travel))
+                  procList.contentY = frac * maxY
+                }
+                onPressed: function(mouse) { jumpTo(mouse.y) }
+                onPositionChanged: function(mouse) { if (pressed) jumpTo(mouse.y) }
+                onClicked: keyCatcher.forceActiveFocus()
               }
             }
           }
 
+
+
           Text {
+            id: procKillHint
             width: parent.width
             textFormat: Text.PlainText
             text: strings.t("proc.killHint")
@@ -2295,43 +2926,6 @@ Panel {
           }
 
           Text {
-            textFormat: Text.PlainText
-            text: strings.t("settings.figures")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          Row {
-            id: figuresRow
-            width: parent.width
-            spacing: Style.space(4)
-
-            readonly property real cellWidth: (width - spacing * 2) / 3
-
-            Repeater {
-              model: [
-                { value: "both", label: strings.t("settings.figuresBoth") },
-                { value: "usage", label: strings.t("settings.figuresUsage") },
-                { value: "temperature", label: strings.t("settings.figuresTemp") }
-              ]
-
-              Button {
-                required property var modelData
-                width: figuresRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: modelData.label
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.barFigures === modelData.value
-                onClicked: root.saveSetting("barFigures", modelData.value)
-              }
-            }
-          }
-
-          Text {
             width: parent.width
             textFormat: Text.PlainText
             text: strings.t("settings.bar")
@@ -2341,15 +2935,52 @@ Panel {
           }
 
           ToggleRow {
+            glyph: "\uf2db"
             label: strings.t("settings.cpu")
             value: root.barCpu
             onToggled: root.saveSetting("barShowCpu", !root.barCpu)
           }
 
           ToggleRow {
+            glyph: "\uf108"
             label: strings.t("settings.gpu")
             value: root.barGpu
             onToggled: root.saveSetting("barShowGpu", !root.barGpu)
+          }
+
+          ToggleRow {
+            glyph: "\uf2c9"
+            label: strings.t("settings.cpuTemp")
+            value: root.barCpuTemp
+            onToggled: root.saveSetting("barShowCpuTemp", !root.barCpuTemp)
+          }
+
+          ToggleRow {
+            glyph: "\uf2c7"
+            label: strings.t("settings.gpuTemp")
+            value: root.barGpuTemp
+            onToggled: root.saveSetting("barShowGpuTemp", !root.barGpuTemp)
+          }
+
+          ToggleRow {
+            glyph: "\uDB80\uDE10"
+            label: strings.t("settings.fan")
+            value: root.barFan
+            onToggled: root.saveSetting("barShowFan", !root.barFan)
+          }
+
+          ToggleRow {
+            glyph: "\uDB80\uDF5B"
+            label: strings.t("settings.memory")
+            value: root.barMemory
+            onToggled: root.saveSetting("barShowMemory", !root.barMemory)
+          }
+
+          ToggleRow {
+            glyph: "\uf0ac"
+            label: strings.t("settings.network")
+            value: root.barNetwork
+            onToggled: root.saveSetting("barShowNetwork", !root.barNetwork)
           }
 
           Text {
@@ -2463,26 +3094,96 @@ Panel {
   component ToggleRow: Row {
     id: toggleRow
     property string label: ""
+    // The bar glyph this switch governs, so the page reads like the bar.
+    property string glyph: ""
     property bool value: false
+    // An optional question mark that opens a floating window with an
+    // explanation. The anchor is published so the popup can find it.
+    property string helpText: ""
+    readonly property Item helpAnchor: helpButton
     signal toggled()
 
     width: parent ? parent.width : 0
     spacing: Style.space(8)
 
-    Text {
-      id: toggleLabel
-      textFormat: Text.PlainText
-      text: toggleRow.label
-      color: Commons.Util.alpha(root.foreground, 0.75)
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      anchors.verticalCenter: parent.verticalCenter
+    // The label and its question mark travel together, so a row with a help
+    // mark and one without still put the switch in the same place. The group
+    // carries the row's own height so it centres without anchors, which a
+    // Row does not allow.
+    Row {
+      id: toggleLabelGroup
+      spacing: Style.space(4)
+      height: toggleRow.height
+
+      Text {
+        visible: toggleRow.glyph !== ""
+        textFormat: Text.PlainText
+        text: toggleRow.glyph
+        color: Commons.Util.alpha(root.foreground, 0.55)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      Text {
+        id: toggleLabel
+        textFormat: Text.PlainText
+        text: toggleRow.label
+        color: Commons.Util.alpha(root.foreground, 0.75)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      Rectangle {
+        id: helpButton
+        width: Style.space(16)
+        height: Style.space(16)
+        radius: width / 2
+        visible: toggleRow.helpText !== ""
+        // A Row places its children at the top, so the mark is centred on the
+        // label by hand to sit on the same line as the text.
+        y: Math.round((toggleLabelGroup.height - height) / 2)
+        color: helpHover.containsMouse
+          ? Commons.Util.alpha(root.foreground, 0.30)
+          : Commons.Util.alpha(root.foreground, 0.14)
+        border.width: 1
+        border.color: Commons.Util.alpha(root.foreground, 0.18)
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "?"
+          color: Commons.Util.alpha(root.foreground, 0.7)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        // The hint is a tooltip: it shows while the pointer rests on the mark.
+        MouseArea {
+          id: helpHover
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+        }
+
+        PanelToolTip {
+          // The tooltip is centred on the mark, so it stays inside the screen.
+          parent: helpHover
+          x: Math.round((helpHover.width - implicitWidth) / 2)
+          y: -implicitHeight - Style.space(4)
+          visible: helpHover.containsMouse && toggleRow.helpText !== ""
+          text: toggleRow.helpText
+        }
+      }
     }
 
-    // Spacer takes exactly what is left of the row after the label and the
-    // switch, so the switch never spills past the card's right edge.
+    // The spacer takes exactly what is left of the row after the label group
+    // and the switch, so the switch never spills past the card's right edge.
     Item {
-      width: Math.max(0, toggleRow.width - toggleLabel.implicitWidth - toggleSwitch.width - toggleRow.spacing * 2)
+      width: Math.max(0, toggleRow.width - toggleLabelGroup.width
+        - toggleSwitch.width - toggleRow.spacing * 2)
       height: 1
     }
 
@@ -2499,6 +3200,7 @@ Panel {
       onClicked: toggleRow.toggled()
     }
   }
+
 
   // Label on the left, reading on the right, sharing one line.
   component StatRow: Row {
