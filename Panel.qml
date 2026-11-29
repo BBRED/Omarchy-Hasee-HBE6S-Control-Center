@@ -604,6 +604,24 @@ Panel {
     }
   }
 
+  // Every instance of this widget on every bar, so a command that lands on
+  // one of them reaches the others as well: a second monitor's panel shows
+  // the same page.
+  function allInstances() {
+    return bar && typeof bar.moduleWidgets === "function" ? bar.moduleWidgets(moduleName) : [root]
+  }
+
+  function setTabOnAll(index) {
+    var items = allInstances()
+    for (var i = 0; i < items.length; i++) {
+      // The other instances' tab property is set directly: their setTab is
+      // the IPC handler, not a method on the widget.
+      if (items[i] && items[i] !== root) items[i].tab = index
+    }
+    root.tab = index
+    if (root.tab === 7) root.sendEcCommand("light-refresh")
+  }
+
   // Installing or removing the fan reader is a one-time admin action, so it
   // runs in a visible floating terminal where the password prompt belongs and
   // where the result is legible. The panel re-reads once it exits, and the
@@ -685,8 +703,7 @@ Panel {
       return String(root.saveSetting("refreshIntervalSec", n))
     }
     function setTab(index: string): string {
-      root.tab = Math.max(0, Math.min(10, parseInt(index, 10) || 0))
-      if (root.tab === 7) root.sendEcCommand("light-refresh")
+      root.setTabOnAll(Math.max(0, Math.min(10, parseInt(index, 10) || 0)))
       return String(root.tab)
     }
     function payload(): string { return root.lastPayload }
@@ -1222,8 +1239,7 @@ Panel {
               // The keyboard tab asks the bridge for the current zone values:
               // each read is a report, so it only happens on demand.
               onClicked: {
-                root.tab = modelData.id
-                if (modelData.id === 7) root.sendEcCommand("light-refresh")
+                root.setTabOnAll(modelData.id)
               }
             }
           }
@@ -1796,13 +1812,14 @@ Panel {
           spacing: Style.space(8)
           visible: root.ecWritable && root.tab === 9
 
-          PanelSeparator { foreground: root.foreground }
-
           PanelSectionHeader {
             text: strings.t("cc.title")
             foreground: root.foreground
             fontFamily: root.fontFamily
           }
+
+          GroupBox {
+            width: parent.width
 
           Row {
             id: modeRow
@@ -1848,9 +1865,26 @@ Panel {
             onToggled: root.toggleFanFull()
           }
 
+          }
+        }
+
+        // The GPU's overclock switch sits in its own box, under the GPU's
+        // name: it is a different component's control, not another mode of
+        // the thermal one.
+        GroupBox {
+          width: parent.width
+          visible: root.tab === 9 && root.ec && root.ec.oc !== null
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("panel.gpu")
+            color: Commons.Util.alpha(root.foreground, 0.65)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
           ToggleRow {
             id: ocToggle
-            visible: root.ec && root.ec.oc !== null
             label: strings.t("cc.oc")
             helpText: strings.t("cc.ocHint")
             value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
@@ -1860,7 +1894,6 @@ Panel {
               root.sendEcCommand(turningOn ? "oc-on" : "oc-off")
             }
           }
-
         }
 
         // ---------- Display ----------
@@ -1869,48 +1902,50 @@ Panel {
           spacing: Style.space(8)
           visible: root.tab === 9
 
-          PanelSeparator { foreground: root.foreground }
-
           PanelSectionHeader {
             text: strings.t("display.title")
             foreground: root.foreground
             fontFamily: root.fontFamily
           }
 
-          Row {
-            id: displayRow
+          GroupBox {
             width: parent.width
-            spacing: Style.space(6)
 
-            readonly property real cellWidth: (width - spacing * 2) / 3
+            Row {
+              id: displayRow
+              width: parent.width
+              spacing: Style.space(6)
 
-            Repeater {
-              model: [0, 1, 2]
-              Button {
-                required property var modelData
-                width: displayRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: modelData === 0 ? strings.t("display.standard")
-                  : modelData === 1 ? strings.t("display.eye") : strings.t("display.night")
-                fontSize: Style.font.bodySmall
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.displayMode === modelData
-                onClicked: root.setDisplayMode(modelData === 0 ? "standard" : (modelData === 1 ? "eye" : "night"))
+              readonly property real cellWidth: (width - spacing * 2) / 3
+
+              Repeater {
+                model: [0, 1, 2]
+                Button {
+                  required property var modelData
+                  width: displayRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: modelData === 0 ? strings.t("display.standard")
+                    : modelData === 1 ? strings.t("display.eye") : strings.t("display.night")
+                  fontSize: Style.font.bodySmall
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  active: root.displayMode === modelData
+                  onClicked: root.setDisplayMode(modelData === 0 ? "standard" : (modelData === 1 ? "eye" : "night"))
+                }
               }
             }
-          }
 
-          Button {
-            width: parent.width
-            height: Style.spacing.controlHeight
-            text: strings.t("display.screenOff")
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            bordered: true
-            onClicked: root.screenOff()
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              text: strings.t("display.screenOff")
+              fontSize: Style.font.bodySmall
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.screenOff()
+            }
           }
         }
 
@@ -2114,164 +2149,166 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Row {
-            id: zoneRow
+          GroupBox {
             width: parent.width
-            spacing: Style.space(6)
-            visible: root.lightZones.length > 0
 
-            Repeater {
-              model: root.lightZones
-              Button {
-                required property var modelData
-                width: (zoneRow.width - zoneRow.spacing * 3) / 4
-                height: Style.spacing.controlHeight
-                text: modelData.zone === 0 ? strings.t("light.zone0")
-                  : modelData.zone === 1 ? strings.t("light.zone1")
-                  : modelData.zone === 2 ? strings.t("light.zone2") : strings.t("light.zone3")
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.lightZone === modelData.zone
-                onClicked: root.lightZone = modelData.zone
-              }
-            }
-          }
+            Row {
+              id: zoneRow
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.lightZones.length > 0
 
-          Row {
-            id: effectRow
-            width: parent.width
-            spacing: Style.space(3)
-            visible: root.lightZones.length > 0
-
-            readonly property real cellWidth: (width - spacing * 7) / 8
-
-            Repeater {
-              model: [0, 1, 2, 3, 4, 5, 6, 7]
-              Button {
-                required property var modelData
-                width: effectRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: root.effectLabel(modelData)
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.lightCurrent !== null && root.lightCurrent.effect === modelData
-                onClicked: root.setLight(modelData,
-                  root.lightCurrent ? root.lightCurrent.brightness : 128,
-                  root.lightCurrent ? root.lightCurrent.r : 255,
-                  root.lightCurrent ? root.lightCurrent.g : 186,
-                  root.lightCurrent ? root.lightCurrent.b : 0)
-              }
-            }
-          }
-
-          Row {
-            id: brightnessRow
-            width: parent.width
-            spacing: Style.space(6)
-            visible: root.lightZones.length > 0
-
-            readonly property real cellWidth: (width - spacing * 2) / 3
-
-            Repeater {
-              model: [64, 128, 255]
-              Button {
-                required property var modelData
-                width: brightnessRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: modelData === 64 ? strings.t("light.dim")
-                  : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.lightCurrent !== null && root.lightCurrent.brightness === modelData
-                onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0, modelData,
-                  root.lightCurrent ? root.lightCurrent.r : 255,
-                  root.lightCurrent ? root.lightCurrent.g : 186,
-                  root.lightCurrent ? root.lightCurrent.b : 0)
-              }
-            }
-          }
-
-          Row {
-            id: colourRow
-            width: parent.width
-            spacing: Style.space(4)
-            visible: root.lightZones.length > 0
-
-            readonly property real cellWidth: (width - spacing * 6) / 7
-
-            Repeater {
-              model: [
-                { r: 255, g: 255, b: 255 },
-                { r: 255, g: 45, b: 45 },
-                { r: 34, g: 197, b: 94 },
-                { r: 59, g: 130, b: 246 },
-                { r: 255, g: 186, b: 0 },
-                { r: 168, g: 85, b: 247 },
-                { r: 0, g: 0, b: 0 }
-              ]
-              Button {
-                required property var modelData
-                required property int index
-                width: colourRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: index === 6 ? "\u2715" : ""
-                fontSize: Style.font.caption
-                foreground: index === 6 ? root.foreground : Qt.rgba(0, 0, 0, 0)
-                fontFamily: root.fontFamily
-                bordered: true
-                background: index === 6 ? "transparent" : Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
-                tooltipText: index === 6 ? strings.t("light.off") : ""
-                onClicked: {
-                  if (index === 6) { root.lightOff(); return }
-                  root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
-                    root.lightCurrent ? root.lightCurrent.brightness : 128,
-                    modelData.r, modelData.g, modelData.b)
+              Repeater {
+                model: root.lightZones
+                Button {
+                  required property var modelData
+                  width: (zoneRow.width - zoneRow.spacing * 3) / 4
+                  height: Style.spacing.controlHeight
+                  text: modelData.zone === 0 ? strings.t("light.zone0")
+                    : modelData.zone === 1 ? strings.t("light.zone1")
+                    : modelData.zone === 2 ? strings.t("light.zone2") : strings.t("light.zone3")
+                  fontSize: Style.font.caption
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  active: root.lightZone === modelData.zone
+                  onClicked: root.lightZone = modelData.zone
                 }
               }
             }
-          }
 
-          ToggleRow {
-            label: strings.t("light.kbdled")
-            value: !!root.lighting && root.lighting.kbdled === 1
-            onToggled: root.sendEcCommand(root.lighting && root.lighting.kbdled === 1 ? "kbdled-off" : "kbdled-on")
-          }
+            Row {
+              id: effectRow
+              width: parent.width
+              spacing: Style.space(3)
+              visible: root.lightZones.length > 0
 
-          ToggleRow {
-            label: strings.t("light.winlock")
-            value: !!root.lighting && root.lighting.winlock === 1
-            onToggled: root.sendEcCommand(root.lighting && root.lighting.winlock === 1 ? "winlock-off" : "winlock-on")
-          }
+              readonly property real cellWidth: (width - spacing * 7) / 8
 
-          // A controller that stopped answering is reported, never hidden: the
-          // bridge latches on the first error and stops writing for good.
-          Text {
-            width: parent.width
-            visible: !!(root.lighting && root.lighting.blocked)
-            textFormat: Text.PlainText
-            text: root.lighting && root.lighting.blocked
-              ? strings.t("light.blocked").arg(root.lighting.blocked) : ""
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
+              Repeater {
+                model: [0, 1, 2, 3, 4, 5, 6, 7]
+                Button {
+                  required property var modelData
+                  width: effectRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: root.effectLabel(modelData)
+                  fontSize: Style.font.caption
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  active: root.lightCurrent !== null && root.lightCurrent.effect === modelData
+                  onClicked: root.setLight(modelData,
+                    root.lightCurrent ? root.lightCurrent.brightness : 128,
+                    root.lightCurrent ? root.lightCurrent.r : 255,
+                    root.lightCurrent ? root.lightCurrent.g : 186,
+                    root.lightCurrent ? root.lightCurrent.b : 0)
+                }
+              }
+            }
 
-          Button {
-            width: parent.width
-            height: Style.spacing.controlHeight
-            text: strings.t("light.refresh")
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            bordered: true
-            onClicked: root.sendEcCommand("light-refresh")
+            Row {
+              id: brightnessRow
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.lightZones.length > 0
+
+              readonly property real cellWidth: (width - spacing * 2) / 3
+
+              Repeater {
+                model: [64, 128, 255]
+                Button {
+                  required property var modelData
+                  width: brightnessRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: modelData === 64 ? strings.t("light.dim")
+                    : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
+                  fontSize: Style.font.caption
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  active: root.lightCurrent !== null && root.lightCurrent.brightness === modelData
+                  onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0, modelData,
+                    root.lightCurrent ? root.lightCurrent.r : 255,
+                    root.lightCurrent ? root.lightCurrent.g : 186,
+                    root.lightCurrent ? root.lightCurrent.b : 0)
+                }
+              }
+            }
+
+            Row {
+              id: colourRow
+              width: parent.width
+              spacing: Style.space(4)
+              visible: root.lightZones.length > 0
+
+              readonly property real cellWidth: (width - spacing * 6) / 7
+
+              Repeater {
+                model: [
+                  { r: 255, g: 255, b: 255 },
+                  { r: 255, g: 45, b: 45 },
+                  { r: 34, g: 197, b: 94 },
+                  { r: 59, g: 130, b: 246 },
+                  { r: 255, g: 186, b: 0 },
+                  { r: 168, g: 85, b: 247 },
+                  { r: 0, g: 0, b: 0 }
+                ]
+                Button {
+                  required property var modelData
+                  required property int index
+                  width: colourRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: index === 6 ? "\u2715" : ""
+                  fontSize: Style.font.caption
+                  foreground: index === 6 ? root.foreground : Qt.rgba(0, 0, 0, 0)
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  background: index === 6 ? "transparent" : Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
+                  tooltipText: index === 6 ? strings.t("light.off") : ""
+                  onClicked: {
+                    if (index === 6) { root.lightOff(); return }
+                    root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
+                      root.lightCurrent ? root.lightCurrent.brightness : 128,
+                      modelData.r, modelData.g, modelData.b)
+                  }
+                }
+              }
+            }
+
+            ToggleRow {
+              label: strings.t("light.kbdled")
+              value: !!root.lighting && root.lighting.kbdled === 1
+              onToggled: root.sendEcCommand(root.lighting && root.lighting.kbdled === 1 ? "kbdled-off" : "kbdled-on")
+            }
+
+            ToggleRow {
+              glyph: "\uf17a"   // the Windows key
+              label: root.lighting && root.lighting.winlock === 1
+                ? strings.t("light.winlockOn") : strings.t("light.winlockOff")
+              // The words carry the state: green while the key works, red
+              // once the EC has it locked.
+              colouredLabel: true
+              labelColour: root.lighting && root.lighting.winlock === 1
+                ? root.urgent : root.readColour
+              value: !!root.lighting && root.lighting.winlock === 1
+              onToggled: root.sendEcCommand(root.lighting && root.lighting.winlock === 1 ? "winlock-off" : "winlock-on")
+            }
+
+            // A controller that stopped answering is reported, never hidden: the
+            // bridge latches on the first error and stops writing for good.
+            Text {
+              width: parent.width
+              visible: !!(root.lighting && root.lighting.blocked)
+              textFormat: Text.PlainText
+              text: root.lighting && root.lighting.blocked
+                ? strings.t("light.blocked").arg(root.lighting.blocked) : ""
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+        
           }
         }
 
@@ -2892,131 +2929,143 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Text {
-            textFormat: Text.PlainText
-            text: strings.t("settings.refresh")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          GroupBox {
+            width: parent.width
 
-          Row {
-            id: refreshRow
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("settings.refresh")
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Row {
+              id: refreshRow
             width: parent.width
             spacing: Style.space(4)
 
-            readonly property real cellWidth: (width - spacing * 4) / 5
+              readonly property real cellWidth: (width - spacing * 4) / 5
 
-            Repeater {
-              model: [1, 2, 3, 5, 10]
+              Repeater {
+                model: [1, 2, 3, 5, 10]
 
-              Button {
-                required property var modelData
-                width: refreshRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: strings.t("settings.seconds").arg(modelData)
-                fontSize: Style.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.pollSeconds === modelData
-                onClicked: root.saveSetting("refreshIntervalSec", modelData)
+                Button {
+                  required property var modelData
+                  width: refreshRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: strings.t("settings.seconds").arg(modelData)
+                  fontSize: Style.font.caption
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  active: root.pollSeconds === modelData
+                  onClicked: root.saveSetting("refreshIntervalSec", modelData)
+                }
               }
             }
           }
 
-          Text {
+          GroupBox {
             width: parent.width
-            textFormat: Text.PlainText
-            text: strings.t("settings.bar")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
 
-          ToggleRow {
-            glyph: "\uf2db"
-            label: strings.t("settings.cpu")
-            value: root.barCpu
-            onToggled: root.saveSetting("barShowCpu", !root.barCpu)
-          }
-
-          ToggleRow {
-            glyph: "\uf108"
-            label: strings.t("settings.gpu")
-            value: root.barGpu
-            onToggled: root.saveSetting("barShowGpu", !root.barGpu)
-          }
-
-          ToggleRow {
-            glyph: "\uf2c9"
-            label: strings.t("settings.cpuTemp")
-            value: root.barCpuTemp
-            onToggled: root.saveSetting("barShowCpuTemp", !root.barCpuTemp)
-          }
-
-          ToggleRow {
-            glyph: "\uf2c7"
-            label: strings.t("settings.gpuTemp")
-            value: root.barGpuTemp
-            onToggled: root.saveSetting("barShowGpuTemp", !root.barGpuTemp)
-          }
-
-          ToggleRow {
-            glyph: "\uDB80\uDE10"
-            label: strings.t("settings.fan")
-            value: root.barFan
-            onToggled: root.saveSetting("barShowFan", !root.barFan)
-          }
-
-          ToggleRow {
-            glyph: "\uDB80\uDF5B"
-            label: strings.t("settings.memory")
-            value: root.barMemory
-            onToggled: root.saveSetting("barShowMemory", !root.barMemory)
-          }
-
-          ToggleRow {
-            glyph: "\uf0ac"
-            label: strings.t("settings.network")
-            value: root.barNetwork
-            onToggled: root.saveSetting("barShowNetwork", !root.barNetwork)
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            text: strings.t("settings.fanHelper")
-            color: Commons.Util.alpha(root.foreground, 0.6)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          Row {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Button {
+            Text {
               width: parent.width
-              height: Style.spacing.controlHeight
-              visible: root.fan === null && root.ecFan
-              text: strings.t("fan.install")
-              fontSize: Style.font.bodySmall
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: root.manageFanReader(false)
+              textFormat: Text.PlainText
+              text: strings.t("settings.bar")
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
             }
 
-            Button {
+            ToggleRow {
+              glyph: "\uf2db"
+              label: strings.t("settings.cpu")
+              value: root.barCpu
+              onToggled: root.saveSetting("barShowCpu", !root.barCpu)
+            }
+
+            ToggleRow {
+              glyph: "\uf108"
+              label: strings.t("settings.gpu")
+              value: root.barGpu
+              onToggled: root.saveSetting("barShowGpu", !root.barGpu)
+            }
+
+            ToggleRow {
+              glyph: "\uf2c9"
+              label: strings.t("settings.cpuTemp")
+              value: root.barCpuTemp
+              onToggled: root.saveSetting("barShowCpuTemp", !root.barCpuTemp)
+            }
+
+            ToggleRow {
+              glyph: "\uf2c7"
+              label: strings.t("settings.gpuTemp")
+              value: root.barGpuTemp
+              onToggled: root.saveSetting("barShowGpuTemp", !root.barGpuTemp)
+            }
+
+            ToggleRow {
+              glyph: "\uDB80\uDE10"
+              label: strings.t("settings.fan")
+              value: root.barFan
+              onToggled: root.saveSetting("barShowFan", !root.barFan)
+            }
+
+            ToggleRow {
+              glyph: "\uDB80\uDF5B"
+              label: strings.t("settings.memory")
+              value: root.barMemory
+              onToggled: root.saveSetting("barShowMemory", !root.barMemory)
+            }
+
+            ToggleRow {
+              glyph: "\uf0ac"
+              label: strings.t("settings.network")
+              value: root.barNetwork
+              onToggled: root.saveSetting("barShowNetwork", !root.barNetwork)
+            }
+          }
+
+          GroupBox {
+            width: parent.width
+
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("settings.fanHelper")
+              color: Commons.Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Row {
               width: parent.width
-              height: Style.spacing.controlHeight
-              visible: root.ecReader
-              text: strings.t("fan.uninstall")
-              fontSize: Style.font.bodySmall
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: root.manageFanReader(true)
+              spacing: Style.space(6)
+
+              Button {
+                width: parent.width
+                height: Style.spacing.controlHeight
+                visible: root.fan === null && root.ecFan
+                text: strings.t("fan.install")
+                fontSize: Style.font.bodySmall
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: root.manageFanReader(false)
+              }
+
+              Button {
+                width: parent.width
+                height: Style.spacing.controlHeight
+                visible: root.ecReader
+                text: strings.t("fan.uninstall")
+                fontSize: Style.font.bodySmall
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: root.manageFanReader(true)
+              }
             }
           }
 
@@ -3094,6 +3143,11 @@ Panel {
   component ToggleRow: Row {
     id: toggleRow
     property string label: ""
+    // The label's colour, for a row whose state is worth colouring. The flag
+    // says whether to use it: a colour can never be compared with a string
+    // to mean "unset".
+    property bool colouredLabel: false
+    property color labelColour: Commons.Util.alpha(root.foreground, 0.75)
     // The bar glyph this switch governs, so the page reads like the bar.
     property string glyph: ""
     property bool value: false
@@ -3129,7 +3183,8 @@ Panel {
         id: toggleLabel
         textFormat: Text.PlainText
         text: toggleRow.label
-        color: Commons.Util.alpha(root.foreground, 0.75)
+        color: toggleRow.colouredLabel
+          ? toggleRow.labelColour : Commons.Util.alpha(root.foreground, 0.75)
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         anchors.verticalCenter: parent.verticalCenter
@@ -3332,6 +3387,29 @@ Panel {
   // A rounded backdrop that groups one overview item into a visible block.
   // Children are laid out in a padded Column, so cards with a meter, a rate
   // row and a chart all size themselves from their own content.
+  // A framed group of settings on a page: the frame is a touch stronger than
+  // a content card's, so a block of switches reads as one box.
+  component GroupBox: Rectangle {
+    id: groupBox
+    default property alias contents: groupContent.data
+    readonly property real padding: Style.space(10)
+
+    color: Commons.Util.alpha(root.foreground, 0.05)
+    radius: Style.space(8)
+    border.width: 1
+    border.color: Commons.Util.alpha(root.foreground, 0.22)
+    width: parent ? parent.width : 0
+    height: groupContent.implicitHeight + padding * 2
+
+    Column {
+      id: groupContent
+      x: groupBox.padding
+      y: groupBox.padding
+      width: groupBox.width - groupBox.padding * 2
+      spacing: Style.space(6)
+    }
+  }
+
   component CardBox: Rectangle {
     id: cardBox
     default property alias contents: cardContent.data

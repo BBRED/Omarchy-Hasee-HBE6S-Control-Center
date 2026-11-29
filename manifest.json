@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "Hasee-HBE6S-Control-Center",
   "name": "Hasee HBE6S Control Center",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "author": "zsh",
   "license": "MIT",
   "description": "CPU/GPU/fan/battery in the bar and panel, plus the vendor control center: thermal modes, fan full speed, GPU overclock, RGB lighting, display modes and switches.",
