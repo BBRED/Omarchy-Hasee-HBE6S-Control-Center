@@ -47,10 +47,10 @@ Panel {
 
   // The probe groups sysstat knows how to leave out.
   readonly property var allProbeGroups: ["cpu", "gpu", "fan", "memory", "disk",
-    "net", "battery", "display", "ec", "procs"]
+    "net", "battery", "display", "ec", "procs", "ports"]
   // What each page draws. 0 overview, 1 CPU, 2 GPU, 3 memory, 4 disk,
   // 5 network, 6 processes, 7 keyboard, 8 battery, 9 control center,
-  // 10 settings (which draws only the fan reader's state).
+  // 10 settings (which draws only the fan reader's state), 11 ports.
   readonly property var tabProbeGroups: ({
     0: ["cpu", "gpu", "fan", "memory", "disk", "net", "battery"],
     1: ["cpu"],
@@ -684,15 +684,17 @@ Panel {
   component MarkSlot: Text {
     id: markSlot
     property string widest: ""
-    width: {
-      probe.text = widest
-      var w = probe.implicitWidth
-      probe.text = text
-      return Math.max(implicitWidth, w)
-    }
+    width: Math.max(implicitWidth, widestProbe.implicitWidth)
     horizontalAlignment: Text.AlignRight
     textFormat: Text.PlainText
-    Text { id: probe; visible: false; textFormat: Text.PlainText; font: markSlot.font }
+
+    Text {
+      id: widestProbe
+      visible: false
+      textFormat: Text.PlainText
+      font: markSlot.font
+      text: markSlot.widest
+    }
   }
 
   // The figure text style shared by every box.
@@ -931,9 +933,11 @@ Panel {
     id: proc
     // Only the groups this page (plus the bar) draws. The interval is the
     // same in both states; only the probes differ.
+    // A hung probe must never leave the Process running forever: the next
+    // poll would wait behind it and the panel would look frozen.
     command: root.probeSkip.length > 0
-      ? [root.scriptPath, "--skip", root.probeSkip]
-      : [root.scriptPath]
+      ? ["timeout", "-k", "1", "3", root.scriptPath, "--skip", root.probeSkip]
+      : ["timeout", "-k", "1", "3", root.scriptPath]
     stdout: StdioCollector {
       id: procOut
       waitForEnd: true
