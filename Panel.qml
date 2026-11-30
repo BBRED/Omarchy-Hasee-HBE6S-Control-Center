@@ -397,11 +397,13 @@ Panel {
     return t.length > limit ? t.slice(0, Math.max(1, limit - 1)) + "\u2026" : t
   }
 
-  // The bus a part sits on and the rate of that link, as "USB 2 · 480 Mbps".
-  // A USB link is measured in Mbps and a PCI one in GT/s.
+  // The rate of a USB link, or the bus a PCI link runs on. USB devices only
+  // show the speed here: the generation adds another field without helping
+  // the user judge the connection.
   function busText(part) {
     var bus = part.bus !== undefined ? part.bus : ""
     var raw = part.speed !== undefined && part.speed !== "" ? String(part.speed) : ""
+    if (bus.indexOf("USB") === 0) return root.speedText(raw)
     var bits = []
     if (bus !== "") bits.push(bus)
     if (raw !== "") {
