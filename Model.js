@@ -36,6 +36,37 @@ function intIn(value, min, max) {
   return n
 }
 
+// The sockets on the machine: a display connector, the wired network socket,
+// the USB bus and the headset jack, each with what is plugged into it.
+function readPorts(ports) {
+  var out = []
+  if (!Array.isArray(ports)) return out
+  for (var i = 0; i < ports.length && out.length < 32; i++) {
+    var p = ports[i]
+    if (!p || typeof p !== "object") continue
+    var kind = plain(p.kind).slice(0, 16)
+    if (!kind) continue
+    out.push({
+      kind: kind,
+      name: plain(p.name).slice(0, 64),
+      state: plain(p.state).slice(0, 24),
+      detail: plain(p.detail).slice(0, 64),
+      // The bus-port the device hangs off, which names its socket.
+      socket: plain(p.socket).slice(0, 32),
+      // The hub a device sits behind, when it is not plugged in directly.
+      hub: plain(p.hub).slice(0, 48),
+      // The link speed of a USB device, in Mbps.
+      speed: plain(p.speed).slice(0, 12),
+      // The model a part reports about itself, from the product string or
+      // the hardware database; empty when the device declares none.
+      model: plain(p.model).slice(0, 96),
+      // The bus a part sits on, with the rate of that link.
+      bus: plain(p.bus).slice(0, 32)
+    })
+  }
+  return out
+}
+
 // The disks behind the aggregate rate: one row per whole drive.
 function readDrives(drives) {
   var out = []
@@ -49,7 +80,9 @@ function readDrives(drives) {
       name: name,
       readMb: num(d.readMb, 0, 1e7),
       writeMb: num(d.writeMb, 0, 1e7),
-      sizeGb: num(d.sizeGb, 0, 1e6)
+      sizeGb: num(d.sizeGb, 0, 1e6),
+      // The drive's temperature, when the kernel exposes one.
+      tempC: num(d.tempC, -20, 150)
     })
   }
   return out
@@ -376,6 +409,8 @@ function parseStats(raw) {
   // The process list is always an array, so a page can iterate it without a
   // null check, and the CPU cap uses the core count above.
   out.procs = readProcs(data.procs, out.cpu.cores)
+  // The sockets are an array for the same reason.
+  out.ports = readPorts(data.ports)
 
   return out
 }

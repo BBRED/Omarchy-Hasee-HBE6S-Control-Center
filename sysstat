@@ -985,6 +985,156 @@ disk_json() {
     "$drives" "$mounts"
 }
 
+# ---------------------------------------------------------------------- ports
+#
+# What is plugged into the machine's sockets, and the parts of the machine
+# that are built in. Each record is a whole JSON object, so a name with a
+# strange character in it cannot shift the fields of the next one.
+#
+# The limits are the kernel's: a display's connector says connected or not, an
+# Ethernet port says whether a link is up, and USB is reported as the devices
+# on the bus. A machine with several USB-C ports cannot say which one a device
+# is in, so the page pairs these readings with a hand-written list.
+ports_json() {
+  local out="" conn status name dev mode
+
+  # Display outputs: HDMI and DisplayPort connectors.
+  for conn in /sys/class/drm/card*-*/; do
+    conn=${conn%/}
+    name=$(basename "$conn")
+    [[ $name == *HDMI-A-* || $name == *DP-* ]] || continue
+    [[ $name == *eDP-* ]] && continue
+    status=$(cat "$conn/status" 2>/dev/null) || continue
+    [[ $status == connected || $status == disconnected ]] || continue
+    mode=$(cat "$conn/modes" 2>/dev/null | head -n 1)
+    out=$out${out:+,}$(printf '{"kind":"display","name":"%s","state":"%s","detail":"%s"}' \
+      "$(json_str "${name#card*-}")" "$status" "$(json_str "${mode:-}")")
+  done
+
+  # The Ethernet socket: a link that is up means a cable is in it. The socket
+  # is listed either way, so an empty one is visible too.
+  for dev in /sys/class/net/*; do
+    dev=${dev##*/}
+    [[ $dev == lo ]] && continue
+    [[ -d /sys/class/net/$dev/device ]] || continue
+    mode=$(grep -m1 '^DRIVER=' "/sys/class/net/$dev/device/uevent" 2>/dev/null | cut -d= -f2)
+    [[ -n $mode ]] || continue
+    # A wireless adapter is not a socket on the chassis; the network page
+    # already covers it.
+    [[ $mode == iwlwifi || $mode == iwl* || $mode == ath* || $mode == rtw* ]] && continue
+    status=$(cat "/sys/class/net/$dev/operstate" 2>/dev/null) || continue
+    # The socket's own bus and the rate it runs at.
+    local eth_bus="PCIe" eth_speed="" eth_pci
+    eth_pci=$(basename "$(readlink -f "/sys/class/net/$dev/device" 2>/dev/null)" 2>/dev/null)
+    if [[ -n $eth_pci && -d /sys/bus/pci/devices/$eth_pci ]]; then
+      local eth_link
+      eth_link=$(cat "/sys/bus/pci/devices/$eth_pci/current_link_speed" 2>/dev/null)
+      case $eth_link in
+        "2.5 GT/s"*) eth_bus="PCIe 2.0" ;;
+        "5.0 GT/s"*) eth_bus="PCIe 3.0" ;;
+        "8.0 GT/s"*) eth_bus="PCIe 3.0" ;;
+        "16.0 GT/s"*) eth_bus="PCIe 4.0" ;;
+      esac
+      eth_speed=$(printf '%s' "$eth_link" | grep -oE '^[0-9.]+')
+    fi
+    out=$out${out:+,}$(printf '{"kind":"ethernet","name":"%s","state":"%s","detail":"%s","bus":"%s","speed":"%s"}' \
+      "$(json_str "$dev")" \
+      "$([[ $status == up ]] && echo connected || echo disconnected)" \
+      "$(json_str "$mode")" "$(json_str "$eth_bus")" "$(json_str "$eth_speed")")
+  done
+
+  # USB devices: the bus knows what is attached and the socket it sits in
+  # ("2-1" is bus 2, port 1), and the link speed it runs at.
+  local usb_name pname pmfr path socket usb_label usb_hub usb_speed usb_state
+  for usb_name in /sys/bus/usb/devices/*/; do
+    usb_name=${usb_name%/}
+    pname=$(cat "$usb_name/product" 2>/dev/null) || continue
+    pmfr=$(cat "$usb_name/manufacturer" 2>/dev/null)
+    [[ -n $pname || -n $pmfr ]] || continue
+    # A hub is a socket fan-out, not a device someone plugged into a port.
+    [[ $(cat "$usb_name/bDeviceClass" 2>/dev/null) == 09 ]] && continue
+    path=$(basename "$usb_name")
+    # The socket is the first bus-port component: 2-1.4.3 hangs off 2-1.
+    socket=${path%%.*}
+    [[ $socket =~ ^[0-9]+-[0-9]+$ ]] || continue
+    # A fixed device is soldered inside the machine (the built-in keyboard,
+    # the camera): it sits on a bus but on no socket, so it is not a port.
+    [[ $(cat "$usb_name/removable" 2>/dev/null) == fixed ]] && continue
+    usb_label=$(printf '%s' "${pmfr:-} ${pname}" | sed 's/^ *//; s/ *$//; s/  */ /g')
+    usb_hub=""
+    if [[ $path == *.* ]]; then
+      usb_hub=$(cat "/sys/bus/usb/devices/${path%%.*}/product" 2>/dev/null)
+    fi
+    usb_speed=$(usb_speed_mbps "$usb_name" 2>/dev/null) || usb_speed=""
+    usb_bus=$(bus_label "$usb_name" 2>/dev/null) || usb_bus="USB"
+    out=$out${out:+,}$(printf '{"kind":"usb","name":"%s","state":"connected","detail":"%s","socket":"%s","hub":"%s","speed":"%s","bus":"%s"}' \
+      "$(json_str "$usb_label")" "$(json_str "$path")" "$(json_str "$socket")" \
+      "$(json_str "${usb_hub:-}")" "$(json_str "$usb_speed")" "$(json_str "$usb_bus")")
+  done
+
+  # The headset socket: the codec lists it as a jack, and PipeWire names the
+  # sink the headphones live on. The sink only shows up while something is
+  # plugged in, so its presence is the plug state.
+  local jack="unavailable" headset="empty" jack_name="3.5mm" codec sink
+  for codec in /proc/asound/card*/codec#*; do
+    [[ -r $codec ]] || continue
+    grep -qF "[Jack]" "$codec" 2>/dev/null || continue
+    jack="available"
+    break
+  done
+  if [[ $jack == available ]] && command -v pactl >/dev/null 2>&1; then
+    sink=$(pactl list short sinks 2>/dev/null | grep -iE 'headphone|headset' | head -n 1)
+    [[ -n $sink ]] && headset="connected"
+  fi
+  out=$out${out:+,}$(printf '{"kind":"headset","name":"%s","state":"%s","detail":""}' \
+    "$(json_str "$jack_name")" "$(json_str "$headset")")
+
+  printf '[%s]' "$out"
+}
+
+# The link speed of a USB device, in Mbps. The kernel writes "480" or "1.5";
+# the number is what matters.
+usb_speed_mbps() {
+  local raw
+  raw=$(cat "$1/speed" 2>/dev/null) || return 1
+  raw=$(printf '%s' "$raw" | tr -dc '0-9.')
+  raw=${raw%.}
+  [[ $raw =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  printf '%s' "$raw"
+}
+
+# The generation of a USB link. The device declares the version it speaks
+# ("2.01" is USB 2, "3.00" is USB 3.0), and the declared version is the only
+# honest source: the link speed alone cannot tell them apart, since a
+# full-speed radio and a full-speed keyboard both run at 12 Mb/s. A device
+# that declares none is guessed from its speed, coarsely.
+usb_generation() {
+  local ver mbps
+  ver=$(cat "$1/version" 2>/dev/null)
+  case $ver in
+    *1.0*) printf 'USB 1.0' ;;
+    *1.1*) printf 'USB 1.1' ;;
+    *2.*) printf 'USB 2' ;;
+    *3.0*) printf 'USB 3.0' ;;
+    *3.1*) printf 'USB 3.1' ;;
+    *3.2*) printf 'USB 3.2' ;;
+    *4*) printf 'USB 4' ;;
+    *)
+      mbps=$(usb_speed_mbps "$1" 2>/dev/null) || return 1
+      case $mbps in
+        1.5) printf 'USB 1' ;;
+        12|480) printf 'USB 2' ;;
+        5|10|20) printf 'USB 3' ;;
+        *) printf 'USB' ;;
+      esac ;;
+  esac
+}
+
+bus_label() {
+  local dir=$1
+  usb_generation "$dir" 2>/dev/null || return 1
+}
+
 # --------------------------------------------------------------------- network
 # One line per interface that carries traffic: "name<sep>rxBytes<sep>txBytes".
 # Local bridges and the loopback are left out -- they repeat traffic the uplink
@@ -2021,15 +2171,16 @@ main() {
   if want disk; then disk_json=$(disk_json); else disk_json="null"; fi
   if want net; then net_json=$(net_json); else net_json="null"; fi
   if want procs; then procs_json=$(procs_json "${cores:-}"); else procs_json='[]'; fi
+  if want ports; then ports_json=$(ports_json); else ports_json='[]'; fi
 
   local ec_fan=false
   if want fan && [[ $fan_json == null ]] && ec_fan_hint; then ec_fan=true; fi
 
-  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ts":%s}\n' \
+  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ports":%s,"ts":%s}\n' \
     "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
     "$ec_fan" \
     "$ec_reader_ok" \
-    "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$procs_json" "$(date +%s)"
+    "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$procs_json" "$ports_json" "$(date +%s)"
 }
 
 # Only this line is the payload; a probe that printed a warning on stderr is

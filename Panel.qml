@@ -62,7 +62,8 @@ Panel {
     7: ["ec"],
     8: ["battery", "ec"],
     9: ["ec", "display"],
-    10: ["fan"]
+    10: ["fan"],
+    11: ["ports"]
   })
   // What the bar's readout actually shows, switch by switch. With every switch
   // off this is empty and a poll reads nothing at all.
@@ -257,6 +258,212 @@ Panel {
     var turningOn = !root.ec.fanfull
     ecOverride.fanfull = turningOn
     sendEcCommand(turningOn ? "fanfull-on" : "fanfull-off")
+  }
+
+  // The sockets the machine reports, with what is plugged into each.
+  readonly property var ports: stats && Array.isArray(stats.ports) ? stats.ports : []
+
+  // The sockets on the chassis, as the user sees them: three regions, each
+  // with the ports that sit there. Linux cannot enumerate an empty socket or
+  // a charge-only device, so the list is the user's own, and the panel fills
+  // in the state it can see for each entry.
+  readonly property var portMap: setting("portMap", ({}))
+  readonly property var portRegions: ["left", "right", "rear"]
+
+  function regionName(region) {
+    var _lang = strings.language
+    if (region === "left") return strings.t("ports.left")
+    if (region === "right") return strings.t("ports.right")
+    return strings.t("ports.rear")
+  }
+
+  function regionPorts(region) {
+    var list = portMap ? portMap[region] : null
+    return Array.isArray(list) ? list : []
+  }
+
+  // One region's rows: the entries with something on them keep their own
+  // rows; the empty ones collapse into a single summary line, so a chassis
+  // with many unused sockets does not fill the card with "not connected".
+  // Each item is { entry, devices }.
+  function regionRows(region) {
+    var list = root.regionPorts(region)
+    var kept = []
+    var emptyNames = []
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i]
+      var devices = e.usb && e.usb !== "" ? root.socketDevices(e.usb) : []
+      if (devices.length > 0 || root.portEntryConnected(e))
+        kept.push({ entry: e, devices: devices })
+      else
+        emptyNames.push(e.label || e.usb || e.display || e.ethernet || "")
+    }
+    return { kept: kept, emptyNames: emptyNames }
+  }
+
+  // Every socket the map names, so the list below can show the rest.
+  readonly property var mappedSockets: {
+    var names = {}
+    for (var r in portMap) {
+      for (var i = 0; i < portMap[r].length; i++) {
+        var e = portMap[r][i]
+        if (e && e.usb) names[e.usb] = true
+      }
+    }
+    return names
+  }
+
+  // Every socket with something on it, from this sample.
+  readonly property var connectedSockets: {
+    var seen = {}
+    for (var i = 0; i < ports.length; i++) {
+      var p = ports[i]
+      if (p.kind === "usb" && p.socket !== "") seen[p.socket] = true
+    }
+    var out = []
+    for (var k in seen) out.push(k)
+    out.sort()
+    return out
+  }
+
+  // Connected sockets that are not in the map: a device in a port nobody has
+  // recorded yet still shows, instead of vanishing from the page.
+  readonly property var unmappedSockets: {
+    var out = []
+    for (var i = 0; i < connectedSockets.length; i++) {
+      if (!mappedSockets[connectedSockets[i]]) out.push(connectedSockets[i])
+    }
+    return out
+  }
+
+  // The USB devices on a socket, from this sample.
+  function socketDevices(socket) {
+    var out = []
+    if (socket === "") return out
+    for (var i = 0; i < ports.length; i++) {
+      var p = ports[i]
+      if (p.kind === "usb" && p.socket === socket) out.push(p)
+    }
+    return out
+  }
+
+  function portEntryConnected(entry) {
+    if (!entry) return false
+    if (entry.headset) {
+      for (var i = 0; i < ports.length; i++)
+        if (ports[i].kind === "headset") return ports[i].state === "connected"
+      return false
+    }
+    if (entry.usb && entry.usb !== "") return socketDevices(entry.usb).length > 0
+    if (entry.display && entry.display !== "") {
+      for (var i = 0; i < ports.length; i++)
+        if (ports[i].kind === "display" && ports[i].name === entry.display)
+          return ports[i].state === "connected"
+      return false
+    }
+    if (entry.ethernet && entry.ethernet !== "") {
+      for (var i = 0; i < ports.length; i++)
+        if (ports[i].kind === "ethernet" && ports[i].name === entry.ethernet)
+          return ports[i].state === "connected"
+      return false
+    }
+    return false
+  }
+
+  // What the row says: the attached device when one is known, the port's own
+  // state when the kernel reports it, and "empty" for a socket nothing can
+  // report on.
+  // The link speed of a USB device, in the form people write it.
+  function speedText(mbps) {
+    var _lang = strings.language
+    var v = parseFloat(mbps)
+    if (!isFinite(v) || v <= 0) return ""
+    if (v >= 1000) return strings.t("ports.speedGbps").arg(numbered(v / 1000, 1))
+    return strings.t("ports.speedMbps").arg(numbered(v, v < 10 ? 1 : 0))
+  }
+
+  // What a device's line says: its name and, when the bus reports one, the
+  // speed it runs at.
+  function deviceText(device) {
+    var speed = speedText(device.speed)
+    if (speed === "") return device.name
+    return device.name + " \u00b7 " + speed
+  }
+
+  // A name that is too long for the card is cut, so it does not run into
+  // the value beside it.
+  function fittedText(text, limit) {
+    var t = String(text === null || text === undefined ? "" : text)
+    return t.length > limit ? t.slice(0, Math.max(1, limit - 1)) + "\u2026" : t
+  }
+
+  // The bus a part sits on and the rate of that link, as "USB 2 · 480 Mbps".
+  // A USB link is measured in Mbps and a PCI one in GT/s.
+  function busText(part) {
+    var bus = part.bus !== undefined ? part.bus : ""
+    var raw = part.speed !== undefined && part.speed !== "" ? String(part.speed) : ""
+    var bits = []
+    if (bus !== "") bits.push(bus)
+    if (raw !== "") {
+      // A USB link is measured in Mbps, a PCI one in GT/s.
+      if (bus.indexOf("PCIe") === 0) bits.push(raw + " GT/s")
+      else bits.push(root.speedText(raw))
+    }
+    return bits.join(" \u00b7 ")
+  }
+
+  // The line of a socket in a region: the bus and its rate, and the device
+  // that is on it. An empty socket says so.
+  function socketText(entry) {
+    var _lang = strings.language
+    var devices = entry.usb && entry.usb !== "" ? root.socketDevices(entry.usb) : []
+    if (devices.length === 0) return strings.t("ports.empty")
+    var bits = []
+    for (var i = 0; i < devices.length; i++) {
+      var bus = root.busText(devices[i])
+      var name = root.fittedText(devices[i].name, 28)
+      bits.push(bus !== "" ? bus + " \u00b7 " + name : name)
+    }
+    return bits.join(", ")
+  }
+
+  // Whether something is plugged into this socket, whatever it is.
+  function portEntryHasDevice(entry) {
+    if (!entry) return false
+    if (entry.usb && entry.usb !== "") return socketDevices(entry.usb).length > 0
+    return portEntryConnected(entry)
+  }
+
+  function portEntryText(entry) {
+    var _lang = strings.language
+    if (!entry) return ""
+    if (entry.usb && entry.usb !== "") {
+      var devices = socketDevices(entry.usb)
+      if (devices.length === 0) return strings.t("ports.empty")
+      var names = []
+      for (var i = 0; i < devices.length; i++) names.push(devices[i].name)
+      return names.join(", ")
+    }
+    if (entry.headset) {
+      return portEntryConnected(entry) ? strings.t("ports.plugged") : strings.t("ports.empty")
+    }
+    if (entry.display && entry.display !== "") {
+      // A display connector names the mode it runs in, which is worth more
+      // than a plain "connected".
+      for (var i = 0; i < ports.length; i++) {
+        if (ports[i].kind !== "display" || ports[i].name !== entry.display) continue
+        if (ports[i].state !== "connected") return strings.t("ports.empty")
+        return ports[i].detail !== "" ? ports[i].detail : strings.t("ports.plugged")
+      }
+      return strings.t("ports.empty")
+    }
+    if (entry.ethernet && entry.ethernet !== "") {
+      return portEntryConnected(entry) ? strings.t("ports.plugged") : strings.t("ports.empty")
+    }
+    // A socket with no source behind it: an empty one, or a charge-only
+    // device, which the kernel never enumerates. The page says as much, so
+    // the row states the visible fact.
+    return strings.t("ports.empty")
   }
 
   readonly property var memory: stats && stats.memory ? stats.memory : null
@@ -703,7 +910,7 @@ Panel {
       return String(root.saveSetting("refreshIntervalSec", n))
     }
     function setTab(index: string): string {
-      root.setTabOnAll(Math.max(0, Math.min(10, parseInt(index, 10) || 0)))
+      root.setTabOnAll(Math.max(0, Math.min(11, parseInt(index, 10) || 0)))
       return String(root.tab)
     }
     function payload(): string { return root.lastPayload }
@@ -1096,7 +1303,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(root.tab === 6 ? Style.space(680) : Style.space(560))
+    contentWidth: panel.fittedContentWidth(Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: PanelKeyCatcher {
@@ -1224,7 +1431,8 @@ Panel {
               { id: 7, label: strings.t("tab.keyboard") },
               { id: 8, label: strings.t("tab.power") },
               { id: 9, label: strings.t("tab.control") },
-              { id: 10, label: strings.t("tab.settings") }
+              { id: 10, label: strings.t("tab.settings") },
+              { id: 11, label: strings.t("tab.ports") }
             ]
             Button {
               required property var modelData
@@ -1351,6 +1559,8 @@ Panel {
                 width: parent.width
                 label: driveBlock.modelData.name
                   + (driveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(driveBlock.modelData.sizeGb, 0)) : "")
+                  + (driveBlock.modelData.tempC !== null && driveBlock.modelData.tempC !== undefined
+                    ? " \u00b7 " + root.celsius(driveBlock.modelData.tempC) : "")
                 value: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
                   ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
                     + (driveBlock.mount.usage !== null ? " \u00b7 " + root.percent(driveBlock.mount.usage) : "")
@@ -2037,6 +2247,8 @@ Panel {
                 width: parent.width
                 label: diskDriveBlock.modelData.name
                   + (diskDriveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(diskDriveBlock.modelData.sizeGb, 0)) : "")
+                  + (diskDriveBlock.modelData.tempC !== null && diskDriveBlock.modelData.tempC !== undefined
+                    ? " \u00b7 " + root.celsius(diskDriveBlock.modelData.tempC) : "")
                 value: diskDriveBlock.mount && diskDriveBlock.mount.usedGb !== null && diskDriveBlock.mount.totalGb !== null
                   ? strings.t("values.gbPair").arg(numbered(diskDriveBlock.mount.usedGb, 1)).arg(numbered(diskDriveBlock.mount.totalGb, 1))
                     + (diskDriveBlock.mount.usage !== null ? " \u00b7 " + root.percent(diskDriveBlock.mount.usage) : "")
@@ -2914,6 +3126,165 @@ Panel {
           }
         }
 
+        // ---------- Ports ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.tab === 11
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: strings.t("tab.ports")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          // One box per region of the chassis, its name above the frame.
+          Repeater {
+            model: root.portRegions
+
+            Item {
+              required property var modelData
+
+              width: parent.width
+              height: regionColumn.implicitHeight + Style.space(10)
+
+              readonly property var entries: root.regionPorts(modelData)
+              readonly property var regionData: root.regionRows(modelData)
+
+              Column {
+                id: regionColumn
+                width: parent.width
+                spacing: Style.space(3)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.regionName(modelData)
+                  color: Commons.Util.alpha(root.foreground, 0.65)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                // The frame, drawn here rather than through GroupBox: an
+                // inline component has its own scope, and the rows below
+                // would lose the region they belong to.
+                Rectangle {
+                  width: parent.width
+                  height: rowsColumn.implicitHeight + Style.space(20)
+                  radius: Style.space(8)
+                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.foreground, 0.22)
+
+                  Column {
+                    id: rowsColumn
+                    x: Style.space(10)
+                    y: Style.space(10)
+                    width: parent.width - Style.space(20)
+                    spacing: Style.space(4)
+
+                    Repeater {
+                      model: regionData.kept
+
+                      Column {
+                        required property var modelData
+
+                        width: parent.width
+                        spacing: Style.space(2)
+
+                        StatRow {
+                          width: parent.width
+                          label: modelData.entry.label || modelData.entry.usb || modelData.entry.display || modelData.entry.ethernet || ""
+                          // A USB socket lists its devices underneath, so it
+                          // needs no word here. The others have no list, so
+                          // they say what is plugged in.
+                          value: modelData.entry.usb && modelData.entry.usb !== ""
+                            ? (modelData.devices.length > 0 ? "" : root.portEntryText(modelData.entry))
+                            : root.portEntryText(modelData.entry)
+                        }
+
+                        Repeater {
+                          model: modelData.devices
+
+                          StatRow {
+                            required property var modelData
+                            width: parent.width
+                            label: "\u21b3 " + modelData.name
+                            value: root.busText(modelData)
+                          }
+                        }
+                      }
+                    }
+
+                    // The sockets nothing is in: one quiet line names them all.
+                    StatRow {
+                      width: parent.width
+                      visible: regionData.emptyNames.length > 0
+                      label: regionData.emptyNames.join(" · ")
+                      value: regionData.kept.length > 0
+                        ? strings.t("ports.empty")
+                        : strings.t("ports.allEmpty")
+                    }
+
+                    Text {
+                      width: parent.width
+                      visible: entries.length === 0
+                      textFormat: Text.PlainText
+                      text: strings.t("ports.regionEmpty")
+                      color: Commons.Util.alpha(root.foreground, 0.45)
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Sockets in use but not recorded in any region yet.
+          GroupBox {
+            width: parent.width
+            visible: root.unmappedSockets.length > 0
+
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("ports.unmapped")
+              color: Commons.Util.alpha(root.foreground, 0.65)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: root.unmappedSockets
+
+              Column {
+                required property var modelData
+
+                width: parent.width
+                spacing: Style.space(2)
+
+                StatRow {
+                  width: parent.width
+                  label: modelData
+                  value: ""
+                }
+
+                Repeater {
+                  model: root.socketDevices(modelData)
+
+                  StatRow {
+                    required property var modelData
+                    width: parent.width
+                    label: "\u21b3 " + modelData.name
+                    value: root.busText(modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+
         // ---------- Settings ----------
         Column {
           id: settingsColumn
@@ -3330,6 +3701,7 @@ Panel {
       font.pixelSize: Style.font.bodySmall
     }
   }
+
 
   // A labelled meter: the reading sits opposite the label, the bar underneath
   // fills to the fraction, and an optional split reading sits beside the value.
