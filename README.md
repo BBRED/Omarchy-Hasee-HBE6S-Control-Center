@@ -5,9 +5,9 @@ temperature in the bar, and the rest of the picture — fan speed, video memory,
 power draw, load average, memory, disk I/O, network throughput, the process
 table, the vendor control center and keyboard lighting — in the panel behind it.
 
-The panel is paged into eleven tabs — 概览 / 处理器 / 显卡 / 内存 / 磁盘 / 网络 /
-进程 / 键盘 / 电源 / 控制 / 设置 (Overview / CPU / GPU / Memory / Disk / Network /
-Processes / Keyboard / Power / Control / Settings in English) — six per row, so
+The panel is paged into twelve tabs — 概览 / 处理器 / 显卡 / 内存 / 磁盘 / 网络 /
+进程 / 键盘 / 电源 / 控制 / 设置 / 接口 (Overview / CPU / GPU / Memory / Disk / Network /
+Processes / Keyboard / Power / Control / Settings / Ports in English) — six per row, so
 one page fits a laptop screen instead of one long scroll.
 
 ```
@@ -43,10 +43,11 @@ GPU fan                             980 转/分 · auto
 | 磁盘 / Disk | root filesystem meter, aggregate read / write, one row per physical drive (its own read / write rate and size), and one row per real filesystem (mount point, usage, used / total) |
 | 网络 / Network | one row per interface that is up (Wi-Fi, ethernet, Bluetooth tethering, VPN), each with its own download / upload rate from `net.interfaces` |
 | 进程 / Processes | the top twelve processes by instantaneous CPU (kernel threads excluded — they have no argv and cannot be signalled), each row with name, CPU %, resident memory in MB, PID and an 结束 / End button that runs `proc-kill` |
-| 键盘 / Keyboard | keyboard lighting: zone (keyboard, logo, left side, right side), eight effects, three brightness steps, six colours plus off, the Win-key-lock and keyboard-light-always-on switches, a blocked-controller notice, and a button to read the zones back |
+| 键盘 / Keyboard | keyboard lighting: zone (keyboard, left side, right side), eight effects, three brightness steps, six colours, one light on/off toggle, the Win-key-lock and keyboard-light-always-on switches, a blocked-controller notice, and a button to read the zones back |
 | 电源 / Power | battery charge, state, discharge rate, health, cycles |
 | 控制 / Control | thermal modes, fan full speed, charge-while-off (AOU), GPU overclock, power source; display modes and screen off |
 | 设置 / Settings | refresh interval (1 / 2 / 3 / 5 / 10 s) and what the bar shows (usage + temperature / usage only / temperature only, with separate CPU and GPU toggles) |
+| 接口 / Ports | the chassis port map for left / right / rear regions, detected USB / display / ethernet / headset devices, and any unmapped sockets |
 
 ## Using it
 
@@ -203,7 +204,7 @@ Design notes:
 | Battery status | ✅ charge, state, discharge rate, health (full ÷ design), cycles |
 | Display modes 标准 / 护眼 / 夜间 | ✅ colour temperature through Omarchy's night light (6500 / 5000 / 3500 K) |
 | One-key screen off | ✅ `hyprctl dispatch dpms off` |
-| Keyboard / logo / side RGB, effects, brightness, colours, on/off | ✅ keyboard tab — four zones, eight effects, three brightness steps, colours; only `03 C0` / `03 E0` on the wire |
+| Keyboard / side RGB (UI), Logo RGB (low-level) | ✅ keyboard tab exposes keyboard / left / right with a single on/off toggle, eight effects, three brightness steps and six colours; low-level `light-set` can still address Logo as zone 3 via `01 C0` / `03 C0` |
 | Windows-key lock, keyboard light always on | ✅ keyboard tab toggles — one `07 C0` / `08 C0` report each, remembered because there is no read command |
 
 ### Keyboard lighting: restored, behind hard rails
@@ -214,10 +215,11 @@ EC mailbox. The bridge discovers it from sysfs (VID `1A2C`, PID `1512`, vendor
 usage page `0xFF00`, a 64-byte output report with report ID 0), so discovery
 does no device I/O and the first report is the first write.
 
-Only four reports exist in the code, and nothing else can be sent:
+Only five reports exist in the code, and nothing else can be sent:
 
 | Report | Meaning |
 |---|---|
+| `01 C0` | zone power mask, used by `CloseLight` / `OpenLight` |
 | `03 C0` | set one zone's effect, brightness, speed, orientation and colour |
 | `03 E0` | read one zone back (the reply the panel renders) |
 | `07 C0` | Windows-key lock on / off — one report, remembered, no read command |
@@ -226,9 +228,11 @@ Only four reports exist in the code, and nothing else can be sent:
 The rails around them:
 
 - One report at a time, at least **0.4 s** apart, and never retried.
-- Zones are read only on demand — when the keyboard tab is selected, when the
-  read button is pressed, and once right after a set — never on a timer. Every
-  read is also a report.
+- Zones are read only on demand — when the keyboard tab is selected or when the
+  read button is pressed. After a set, the bridge updates its own state
+  optimistically and skips the read-back, because close/open, RGB set and a
+  four-zone read-back would be five paced HID reports (about 2 s), which made
+  the next click wait 3–5 s. Use the read button for authoritative state.
 - The first `OSError`, missing device, or missing reply **latches the interface
   for the life of the process**. The bridge stops writing for good and publishes
   `lighting.blocked` (a short reason string, `null` when healthy) next to
@@ -240,19 +244,11 @@ The rails around them:
   `"disabled": true`. `sudo touch /run/Hasee-HBE6S-Control-Center/lighting-off` to set
   it, `sudo rm` to take it away; everything outside lighting keeps working.
 
-Two reports from the vendor app were deliberately **retired**: neither exists
-in the code and neither has a command name (the self-test asserts the power word
-is gone, along with the controller reset, and that the remaining reports are
-paced):
-
-- **`01 C0`, the 16-bit power word.** It never changed anything on this
-  firmware. On/off is done by writing brightness 0 (or a usable brightness) to
-  each zone's remembered effect slot through `03 C0`, which is the one path
-  measured to actually turn the strips dark.
-- **`0B C0`, the four-area keyboard parameters.** Sending it twice wedged the
-  controller's interrupt-out endpoint hard enough (`ETIMEDOUT`, then the device
-  dropped off the USB bus with `error -71`) that only a cold power cycle brought
-  it back. It is not sent, and there is no four-area UI.
+The four-area keyboard parameters report is deliberately **retired**. Sending
+`0B C0` twice wedged the controller's interrupt-out endpoint hard enough
+(`ETIMEDOUT`, then the device dropped off the USB bus with `error -71`) that
+only a cold power cycle brought it back. It is not sent, and there is no
+four-area UI.
 
 So the worst case is now bounded: a paced, single, whitelisted report; if it
 fails the bridge latches and says so in the panel, rather than hammering the
@@ -304,7 +300,6 @@ than as a huge number.
 | MUX switch (独显直连 / 集显模式) | `SysInfo.dll` writes BIOS NVRAM through the vendor driver. Omarchy already switches MUX through `supergfxctl` on firmware that supports it. |
 | SAGV, LCD 24/18-bit, S0ix | BIOS NVRAM settings, same reason — writing unknown UEFI variables is how a laptop stops booting. |
 | Four-area per-key effects (`SetKbdFourAreas`) | the `0B C0` report that carries them is retired (see above), so it is neither sent nor given a UI; the per-zone editor covers the same ground with far less surface |
-| The `01 C0` lighting power word | retired — it never changed anything on this firmware; brightness through `03 C0` is the working path |
 
 Until the bridge is installed, the panel says the tachometer lives in the EC and
 offers the installer, instead of claiming the machine has no fan sensor. The
@@ -342,7 +337,7 @@ widget (`ec-command <name>`, and every name below is in the bridge's table):
 ./light-set all 0 191 255 255 255   # every zone, steady, white
 ```
 
-Zones are `0` keyboard, `1` logo, `2` left side, `3` right side. Effects are `0`
+Zones are `0` keyboard, `1` left side, `2` right side, `3` Logo (low-level only; not shown in the UI). Effects are `0`
 常亮, `1` 钟摆, `2` 清风, `3` 海浪, `4` 呼吸, `5` 跃动, `6` 彩虹, `7` 流光.
 `light-set` only shape-checks the request and gives the shell a usage message;
 the bridge re-validates every field and range before sending a report.

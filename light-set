@@ -6,7 +6,7 @@
 #   light-set off <zone|all>
 #
 # effects: 0 常亮, 1 钟摆, 2 清风, 3 海浪, 4 呼吸, 5 跃动, 6 彩虹, 7 流光
-# zones:   0 键盘, 1 Logo, 2 左侧, 3 右侧
+ # zones:   0 键盘, 1 左侧, 2 右侧, 3 第三区
 #
 # The bridge re-validates every field; this only keeps the request well-formed
 # and gives the shell an error message instead of a silent no-op.
@@ -42,7 +42,7 @@ mkdir -p "$dir" 2>/dev/null || {
 }
 
 if [[ $action == off ]]; then
-  json='{"on":false'
+  json='{"on":false,"power":false'
   [[ $zone == all ]] && json+=',"all":true' || json+=",\"zone\":$zone"
   json+='}'
 else
@@ -59,9 +59,9 @@ else
   int_in "$b" 0 255 || usage
   int_in "$speed" 0 15 || usage
   if [[ $zone == all ]]; then
-    json="{\"all\":true,\"on\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
+    json="{\"all\":true,\"on\":true,\"power\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
   else
-    json="{\"zone\":$zone,\"on\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
+    json="{\"zone\":$zone,\"on\":true,\"power\":true,\"effect\":$effect,\"brightness\":$brightness,\"speed\":$speed,\"r\":$r,\"g\":$g,\"b\":$b}"
   fi
 fi
 

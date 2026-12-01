@@ -123,11 +123,22 @@ Panel {
   }
   readonly property var battery: stats && stats.battery ? stats.battery : null
   readonly property var lighting: root.ec && root.ec.lighting ? root.ec.lighting : null
-  readonly property var lightZones: root.lighting ? root.lighting.zones : []
+  readonly property var lightZones: root.lighting ? root.lighting.zones.filter(function(zone) { return zone.zone !== 3 }) : []
   property int lightZone: 0
 
-  // The lighting values of the zone the user is editing, if the controller
-  // reported them.
+  // The Win-key lock has its own optimistic override because the bridge only
+  // reports it after the command has been picked up.
+  property int winlockOverride: -1
+  readonly property int winlockState: winlockOverride >= 0
+    ? winlockOverride
+    : (root.lighting && root.lighting.winlock !== null ? root.lighting.winlock : 0)
+
+  // The keyboard-light-always-on switch gets the same treatment: bridge state
+  // can lag behind the click, so the panel keeps an override until confirmed.
+  property int kbdledOverride: -1
+  readonly property int kbdledState: kbdledOverride >= 0
+    ? kbdledOverride
+    : (root.lighting && root.lighting.kbdled !== null ? root.lighting.kbdled : 1)
   readonly property var lightCurrent: {
     for (var i = 0; i < lightZones.length; i++)
       if (lightZones[i].zone === lightZone) return lightZones[i]
@@ -208,6 +219,28 @@ Panel {
     lightProc.command = ["bash", lightSetPath, "off", String(lightZone)]
     lightProc.running = true
     root.refreshBurst()
+  }
+
+  function lightOn() {
+    if (lightProc.running) return
+    var cur = root.lightCurrent || {}
+    var effect = typeof cur.effect === "number" ? cur.effect : 0
+    var brightness = typeof cur.brightness === "number" && cur.brightness > 0
+      ? cur.brightness : 128
+    var r = typeof cur.r === "number" ? cur.r : 255
+    var g = typeof cur.g === "number" ? cur.g : 186
+    var b = typeof cur.b === "number" ? cur.b : 0
+    lightProc.command = ["bash", lightSetPath, String(root.lightZone), String(effect),
+      String(brightness), String(r), String(g), String(b), "3"]
+    lightProc.running = true
+    root.refreshBurst()
+  }
+
+  function toggleLight() {
+    if (root.lightCurrent && root.lightCurrent.brightness > 0)
+      root.lightOff()
+    else
+      root.lightOn()
   }
 
   // The kill button runs the helper rather than sending a signal from QML: it
@@ -1017,6 +1050,20 @@ Panel {
           settled = false
         }
         if (settled) root.ecOverride = {}
+      }
+
+      // Clear lighting switch overrides only when the bridge's own state
+      // agrees with what the user asked for.
+      var freshLighting = parsed && parsed.lighting ? parsed.lighting : null
+      if (root.winlockOverride >= 0) {
+        var freshWinlock = freshLighting ? freshLighting.winlock : null
+        if (freshWinlock === root.winlockOverride)
+          root.winlockOverride = -1
+      }
+      if (root.kbdledOverride >= 0) {
+        var freshKbdled = freshLighting ? freshLighting.kbdled : null
+        if (freshKbdled === root.kbdledOverride)
+          root.kbdledOverride = -1
       }
       // The display override lives until its own process exits, which is when
       // hyprsunset has taken the new temperature.
@@ -2380,15 +2427,13 @@ Panel {
                 model: root.lightZones
                 Button {
                   required property var modelData
-                  width: (zoneRow.width - zoneRow.spacing * 3) / 4
                   height: Style.spacing.controlHeight
                   text: modelData.zone === 0 ? strings.t("light.zone0")
-                    : modelData.zone === 1 ? strings.t("light.zone1")
-                    : modelData.zone === 2 ? strings.t("light.zone2") : strings.t("light.zone3")
+                    : modelData.zone === 1 ? strings.t("light.zone1") : strings.t("light.zone2")
                   fontSize: Style.font.caption
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  bordered: true
+                  width: (zoneRow.width - zoneRow.spacing * 2) / 3
                   active: root.lightZone === modelData.zone
                   onClicked: root.lightZone = modelData.zone
                 }
@@ -2459,7 +2504,7 @@ Panel {
               spacing: Style.space(4)
               visible: root.lightZones.length > 0
 
-              readonly property real cellWidth: (width - spacing * 6) / 7
+              readonly property real cellWidth: (width - spacing * 5) / 6
 
               Repeater {
                 model: [
@@ -2468,48 +2513,58 @@ Panel {
                   { r: 34, g: 197, b: 94 },
                   { r: 59, g: 130, b: 246 },
                   { r: 255, g: 186, b: 0 },
-                  { r: 168, g: 85, b: 247 },
-                  { r: 0, g: 0, b: 0 }
+                  { r: 168, g: 85, b: 247 }
                 ]
                 Button {
                   required property var modelData
-                  required property int index
                   width: colourRow.cellWidth
                   height: Style.spacing.controlHeight
-                  text: index === 6 ? "\u2715" : ""
                   fontSize: Style.font.caption
-                  foreground: index === 6 ? root.foreground : Qt.rgba(0, 0, 0, 0)
+                  foreground: root.foreground
                   fontFamily: root.fontFamily
                   bordered: true
-                  background: index === 6 ? "transparent" : Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
-                  tooltipText: index === 6 ? strings.t("light.off") : ""
-                  onClicked: {
-                    if (index === 6) { root.lightOff(); return }
-                    root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
-                      root.lightCurrent ? root.lightCurrent.brightness : 128,
-                      modelData.r, modelData.g, modelData.b)
-                  }
+                  background: Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
+                  onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
+                    root.lightCurrent ? root.lightCurrent.brightness : 128,
+                    modelData.r, modelData.g, modelData.b)
                 }
               }
             }
 
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              text: root.lightCurrent && root.lightCurrent.brightness > 0
+                ? strings.t("light.off") : strings.t("light.on")
+              fontSize: Style.font.caption
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.toggleLight()
+            }
+
             ToggleRow {
               label: strings.t("light.kbdled")
-              value: !!root.lighting && root.lighting.kbdled === 1
-              onToggled: root.sendEcCommand(root.lighting && root.lighting.kbdled === 1 ? "kbdled-off" : "kbdled-on")
+              value: root.kbdledState === 1
+              helpText: strings.t("light.kbdledHint")
+              onToggled: {
+                var turningOn = root.kbdledState !== 1
+                root.kbdledOverride = turningOn ? 1 : 0
+                root.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
+              }
             }
 
             ToggleRow {
               glyph: "\uf17a"   // the Windows key
-              label: root.lighting && root.lighting.winlock === 1
-                ? strings.t("light.winlockOn") : strings.t("light.winlockOff")
-              // The words carry the state: green while the key works, red
-              // once the EC has it locked.
-              colouredLabel: true
-              labelColour: root.lighting && root.lighting.winlock === 1
-                ? root.urgent : root.readColour
-              value: !!root.lighting && root.lighting.winlock === 1
-              onToggled: root.sendEcCommand(root.lighting && root.lighting.winlock === 1 ? "winlock-off" : "winlock-on")
+              label: "键"
+              onText: strings.t("light.winlockOn")
+              offText: strings.t("light.winlockOff")
+              value: root.winlockState === 1
+              onToggled: {
+                var turningOn = root.winlockState !== 1
+                root.winlockOverride = turningOn ? 1 : 0
+                root.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
+              }
             }
 
             // A controller that stopped answering is reported, never hidden: the
@@ -3515,8 +3570,8 @@ Panel {
 
   // ------------------------------------------------------------ components
 
-  // A switch row: label on the left, an On/Off button that reports its own
-  // state from the bridge rather than toggling optimistically.
+  // A switch row: label on the left, a state button on the right. Rows can
+  // override the button text; otherwise it uses the shared On/Off labels.
   component ToggleRow: Row {
     id: toggleRow
     property string label: ""
@@ -3528,6 +3583,8 @@ Panel {
     // The bar glyph this switch governs, so the page reads like the bar.
     property string glyph: ""
     property bool value: false
+    property string onText: ""
+    property string offText: ""
     // An optional question mark that opens a floating window with an
     // explanation. The anchor is published so the popup can find it.
     property string helpText: ""
@@ -3623,7 +3680,9 @@ Panel {
       id: toggleSwitch
       width: Style.space(88)
       height: Style.spacing.controlHeight
-      text: toggleRow.value ? strings.t("cc.on") : strings.t("cc.off")
+      text: toggleRow.value
+        ? (toggleRow.onText !== "" ? toggleRow.onText : strings.t("cc.on"))
+        : (toggleRow.offText !== "" ? toggleRow.offText : strings.t("cc.off"))
       fontSize: Style.font.bodySmall
       foreground: root.foreground
       fontFamily: root.fontFamily

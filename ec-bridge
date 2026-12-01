@@ -41,21 +41,19 @@ Two vendor interfaces are used, both decompiled from the same package:
     "keyboard light always on". mcucontrol.dll only ever talks to HID.DLL, and
     its report layouts are:
 
-        report[0..1]  command (low, 0xC0 = set / 0xE0 = read), of which this
-                      bridge is allowed to send only 03 C0 (RGB/brightness),
-                      03 E0 (read it back), 07 C0 (win lock) and
-                      08 C0 (keyboard light always-on). The other commands the
-                      vendor app knows are deliberately absent: 01 C0 (the
-                      16-bit power word) never changed anything on this
-                      firmware, and 0B C0 (four-area keyboard params) wedged
-                      the controller's interrupt-out endpoint and dropped the
+        report[0..1]  command (low, 0xC0 = set / 0xE0 = read): 01 C0 (zone
+                      power mask), 03 C0 (RGB/brightness), 03 E0 (read it
+                      back), 07 C0 (win lock), 08 C0 (keyboard light
+                      always-on) and 0B C0 (four-area keyboard params). The
+                      bridge sends only the first five; 0B C0 wedged the
+                      controller's interrupt-out endpoint and dropped the
                       device off the USB bus twice. See the Lighting class.
         RGB payload:  [2]=zone [4]=effect|0x80 [5]=brightness [6]=brightness
                       [7]=(orientation<<4)|speed [8..10]=r,g,b [11..13]=bg rgb
         read reply:   [0..1]=03 E0 [2]=zone [4]=effect [5]=brightness
                       [7]=(orientation<<4)|speed [8..10]=r,g,b
 
-Zones are 0..3 (keyboard, logo, left side, right side); effects are
+Zones are 0..3 (keyboard, left side, right side, logo); effects are
 AlwaysOn 0, Clock 1, Wind 2, Wave 3, Breath 4, Jump 5, Rainbow 6, Flow 7.
 Win lock and "keyboard light always on" have no read command, so they are
 remembered rather than queried.
@@ -92,8 +90,8 @@ COMMANDS = {
     "aou-off": ("aou", False),
     "oc-on": ("oc", True),
     "oc-off": ("oc", False),
-    # Lighting: the only writes left are 03 C0 / 03 E0 plus the two one-report
-    # toggles. light-on/off change brightness, never the retired power word.
+    # Lighting writes use 03 C0 / 03 E0 plus the one-report toggles; 01 C0
+    # is the zone power mask used by CloseLight/OpenLight.
     "winlock-on": ("winlock", True),
     "winlock-off": ("winlock", False),
     "kbdled-on": ("kbdled", True),
@@ -375,15 +373,15 @@ class Lighting:
 
     Owner decision (option A): the only reports this path may send are
 
+        01 C0   zone power mask (CloseLight / OpenLight)
         03 C0   set one zone's effect / brightness / speed / colour
         03 E0   read one zone back
         07 C0   Windows-key lock on/off (one report, remembered)
         08 C0   keyboard-light-always-on timeout (one report, remembered)
 
-    01 C0, the 16-bit power word, never changed anything on this firmware; and
     0B C0 (four-area keyboard parameters) twice wedged the controller's
     interrupt-out endpoint hard enough to drop the device off the USB bus and
-    need a cold power cycle. Neither exists here any more.
+    need a cold power cycle. It does not exist here.
 
     Rails: one report at a time, at least PACE seconds apart, never retried. The
     first OSError latches the interface as unusable for the life of the process
@@ -394,7 +392,7 @@ class Lighting:
     VID = 0x1A2C
     PID = 0x1512
     REPORT = 64
-    CMD_RGB, CMD_WINLOCK, CMD_KBD_LED = 0x03, 0x07, 0x08
+    CMD_POWER, CMD_RGB, CMD_WINLOCK, CMD_KBD_LED = 0x01, 0x03, 0x07, 0x08
     READ_FLAG = 0xE0
     SET_FLAG = 0xC0
     PACE = 0.4
@@ -404,6 +402,11 @@ class Lighting:
         self.tried = False
         self.blocked = None
         self.last_write = 0.0
+        # The vendor app keeps a 16-bit "light is closed" bitmask in its own
+        # process; 01 C0 sends the whole mask. OpenLight clears bits, and
+        # CloseLight sets them. We mirror that here because brightness 0 alone
+        # is not reliable for closing a zone.
+        self.power_mask = 0
 
     def blocked_reason(self):
         return self.blocked
@@ -564,6 +567,20 @@ class Lighting:
         payload[8], payload[9], payload[10] = r & 0xFF, g & 0xFF, b & 0xFF
         return self._report(payload) is True
 
+    def set_power(self, zone, on):
+        """Mirror the vendor CloseLight/OpenLight 01 C0 report."""
+        bits = (0x03, 0x0C, 0x30, 0xC0)[zone & 0x03]
+        if on:
+            self.power_mask &= ~bits
+        else:
+            self.power_mask |= bits
+        payload = bytearray(self.REPORT)
+        payload[0] = self.CMD_POWER
+        payload[1] = self.SET_FLAG
+        payload[2] = self.power_mask & 0xFF
+        payload[3] = (self.power_mask >> 8) & 0xFF
+        return self._report(payload) is True
+
     def win_lock(self, on):
         payload = bytearray(self.REPORT)
         payload[0] = self.CMD_WINLOCK
@@ -592,7 +609,7 @@ class Lighting:
 # lighting request files carry values, so the JSON below is validated field by
 # field and range by range before any of it reaches the controller.
 LIGHT_FIELDS = {"zone", "effect", "brightness", "speed", "orientation",
-                "r", "g", "b", "on", "all"}
+                "r", "g", "b", "on", "all", "power"}
 LIGHT_RANGES = {"zone": (0, 3), "effect": (0, 7), "brightness": (0, 255),
                 "speed": (0, 15), "orientation": (0, 1),
                 "r": (0, 255), "g": (0, 255), "b": (0, 255)}
@@ -615,6 +632,8 @@ def parse_light_request(raw):
     if "on" in req and not isinstance(req["on"], bool):
         return None
     if "all" in req and not isinstance(req["all"], bool):
+        return None
+    if "power" in req and not isinstance(req["power"], bool):
         return None
     return req
 
@@ -669,13 +688,13 @@ class Bridge:
         except Exception:
             pass
 
-    def remembered(self, path):
+    def remembered(self, path, default=None):
         try:
             with open(path) as f:
                 value = f.read(1)
             return 1 if value == "1" else 0
         except Exception:
-            return None
+            return default
 
     def publish(self):
         try:
@@ -690,7 +709,7 @@ class Bridge:
             state["lighting"] = {
                 "zones": self.light_zones,
                 "winlock": self.remembered(self.winlock_path),
-                "kbdled": self.remembered(self.kbdled_path),
+                "kbdled": self.remembered(self.kbdled_path, 1),
                 "blocked": self.light.blocked_reason(),
                 "disabled": os.path.exists(self.lighting_off_path),
             }
@@ -845,17 +864,54 @@ class Bridge:
             print("ec-bridge: light request rejected", file=sys.stderr, flush=True)
             return
         zones = [0, 1, 2, 3] if req.get("all") else [req.get("zone", 0)]
+        # The vendor app uses a separate 01 C0 power report to close/open a
+        # zone. Brightness 0 alone is not enough to close it.
+        if "power" in req:
+            for zone in zones:
+                if not self.light.set_power(zone, req["power"]):
+                    break
+
+        # Refresh the bridge's own copy immediately, but do not read all four
+        # zones back after every click: that costs several 0.4s-paced HID
+        # reports and makes the page feel sluggish. The keyboard tab can still
+        # ask for an explicit read-back.
+        cached = {state.get("zone"): state for state in self.light_zones}
         if "effect" in req:
             for zone in zones:
                 self.light_effects[zone] = req["effect"]
             self.save_effects()
+
+        for zone in zones:
+            base = cached.get(zone, {})
+            effect = self.light_effects.get(zone, req.get("effect", 0))
+            brightness = req.get("brightness", base.get("brightness", 128))
+            if req.get("on") is False or req.get("power") is False:
+                brightness = 0
+            state = {
+                "zone": zone,
+                "effect": effect & 0x07,
+                "brightness": brightness & 0xFF,
+                "speed": req.get("speed", base.get("speed", 2)),
+                "orientation": req.get("orientation", base.get("orientation", 0)),
+                "r": req.get("r", base.get("r", 255)),
+                "g": req.get("g", base.get("g", 186 if zone == 0 else 0)),
+                "b": req.get("b", base.get("b", 0)),
+            }
+            for index, item in enumerate(self.light_zones):
+                if item.get("zone") == zone:
+                    self.light_zones[index] = state
+                    break
+            else:
+                self.light_zones.append(state)
+
+        if "power" in req and req["power"] is False:
+            return
+
         cached = {state.get("zone"): state for state in self.light_zones}
         for zone in zones:
             base = cached.get(zone, {})
             effect = self.light_effects.get(zone, req.get("effect", 0))
             brightness = req.get("brightness", base.get("brightness", 128))
-            if req.get("on") is False:
-                brightness = 0
             ok = self.light.set_zone(
                 zone, effect, brightness,
                 req.get("speed", base.get("speed", 2)),
@@ -865,9 +921,6 @@ class Bridge:
                 req.get("b", base.get("b", 0)))
             if not ok:
                 break         # latched: do not send the remaining zones
-        # One sweep, so the panel shows exactly what the firmware kept.
-        self.light_zones = []
-        self.refresh_lighting(force=True)
 
     def run(self, stop=None):
         # The inbox is checked often (a click should feel immediate) while the
@@ -947,8 +1000,7 @@ def self_test():
     check(COMMANDS["light-refresh"][0] == "lightrefresh", "lighting refresh")
     check("light-reset" not in COMMANDS, "the controller reset is not exposed")
     check(Lighting.PACE >= 0.4, "lighting reports are paced")
-    check(not hasattr(Lighting, "set_power_word") and not hasattr(Lighting, "power"),
-          "the retired power word is gone")
+    check(hasattr(Lighting, "set_power"), "the zone power mask is available")
     check(not hasattr(Lighting, "reset"), "the reset report is gone")
 
     # Lighting requests are validated field by field before any of it is sent.
