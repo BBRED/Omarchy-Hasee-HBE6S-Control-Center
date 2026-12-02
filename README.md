@@ -227,6 +227,15 @@ Only five reports exist in the code, and nothing else can be sent:
 
 The rails around them:
 
+- **The keyboard page's config survives a reboot.** The keyboard controller
+  forgets everything at power-off, and `/run` is wiped at boot, so every
+  successful lighting set, master on/off, keyboard-light-always-on and
+  Win-key-lock change is also written to
+  `/var/lib/Hasee-HBE6S-Control-Center/lighting.json`. When the bridge starts it
+  replays that file once: closed zones stay closed, the rest come back with
+  their last effect, brightness, speed and colour. The per-zone effect slot
+  (`light-effects.json`) moved to the same directory, with a one-time migration
+  from the old location under `/run`.
 - One report at a time, at least **0.4 s** apart, and never retried.
 - Zones are read only on demand — when the keyboard tab is selected or when the
   read button is pressed. After a set, the bridge updates its own state

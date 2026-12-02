@@ -640,7 +640,7 @@ def parse_light_request(raw):
 
 class Bridge:
     def __init__(self, ec, state_dir, inbox, interval, ec_ram="/sys/kernel/debug/ec/ec0/io",
-                 nvml=None, light=None, power=None):
+                 nvml=None, light=None, power=None, persist_dir=None):
         self.ec = ec
         self.state_dir = state_dir
         self.inbox = inbox
@@ -658,8 +658,24 @@ class Bridge:
         # If this file exists, lighting is left alone entirely. It is the
         # documented escape hatch for a controller that misbehaves.
         self.lighting_off_path = os.path.join(state_dir, "lighting-off")
-        self.effects_path = os.path.join(state_dir, "light-effects.json")
+        # /run is wiped at reboot, so anything the keyboard page configures has
+        # to live on real disk: /var/lib/Hasee-HBE6S-Control-Center. The
+        # per-zone effect slot moves there too, and a legacy copy in state_dir
+        # is migrated on first run.
+        self.persist_dir = persist_dir or "/var/lib/Hasee-HBE6S-Control-Center"
+        self.saved_path = os.path.join(self.persist_dir, "lighting.json")
+        legacy_effects = os.path.join(state_dir, "light-effects.json")
+        self.effects_path = os.path.join(self.persist_dir, "light-effects.json")
+        try:
+            os.makedirs(self.persist_dir, exist_ok=True)
+            if not os.path.exists(self.effects_path) and os.path.exists(legacy_effects):
+                with open(legacy_effects, "rb") as src:
+                    write_atomic(self.effects_path, src.read().decode("utf-8"))
+        except Exception:
+            pass
         self.light_effects = self.load_effects()
+        self.saved_lighting = self.load_saved()
+        self.light_restored = False
 
     def load_effects(self):
         """zone -> selected effect. The firmware cannot report it, so it is kept
@@ -687,6 +703,110 @@ class Bridge:
                          json.dumps(self.light_effects, separators=(",", ":")) + "\n")
         except Exception:
             pass
+
+    def load_saved(self):
+        """The last keyboard-page lighting config, for restoring after boot.
+
+        The keyboard controller forgets everything at power-off, so whatever
+        the panel last set is kept on disk (which /run does not survive) and
+        replayed once the bridge starts. Shape:
+        {"zones": {"0": {effect, brightness, speed, orientation, r, g, b, on}},
+         "kbdled": 0|1, "winlock": 0|1}
+        """
+        try:
+            with open(self.saved_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        zones = data.get("zones")
+        if not isinstance(zones, dict):
+            zones = {}
+        clean = {}
+        for key, state in zones.items():
+            try:
+                zone = int(key)
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= zone <= 3 or not isinstance(state, dict):
+                continue
+            out = {}
+            for field, (low, high) in (("effect", (0, 7)), ("brightness", (0, 255)),
+                                       ("speed", (0, 15)), ("orientation", (0, 1)),
+                                       ("r", (0, 255)), ("g", (0, 255)), ("b", (0, 255))):
+                value = state.get(field)
+                out[field] = value if isinstance(value, int) and not isinstance(value, bool) \
+                    and low <= value <= high else None
+            out["on"] = state.get("on", True) if isinstance(state.get("on"), bool) else True
+            clean[zone] = out
+        result = {"zones": clean}
+        for name in ("kbdled", "winlock"):
+            value = data.get(name)
+            result[name] = value if isinstance(value, bool) else None
+        return result
+
+    def save_saved(self):
+        try:
+            write_atomic(self.saved_path,
+                         json.dumps(self.saved_lighting, separators=(",", ":")) + "\n")
+        except Exception:
+            pass
+
+    def remember_lighting(self, zones):
+        """Merge just-applied zone states into the boot-restore config."""
+        merged = dict(self.saved_lighting.get("zones", {}))
+        for state in zones:
+            zone = state.get("zone")
+            if zone is None:
+                continue
+            merged[zone] = {k: state.get(k) for k in
+                            ("effect", "brightness", "speed", "orientation", "r", "g", "b")}
+            merged[zone]["on"] = state.get("on", True)
+        self.saved_lighting["zones"] = merged
+        self.save_saved()
+
+    def remember_onoff(self, on):
+        """The master switch only flips brightness, but the on/off state of
+        every zone is what the boot restore has to replay."""
+        merged = dict(self.saved_lighting.get("zones", {}))
+        for zone in range(4):
+            state = dict(merged.get(zone, {}))
+            state["on"] = on
+            merged[zone] = state
+        self.saved_lighting["zones"] = merged
+        self.save_saved()
+
+    def restore_lighting(self):
+        """Replay the saved keyboard-page config, once, at bridge start."""
+        if self.light_restored:
+            return
+        if os.path.exists(self.lighting_off_path) or self.light.blocked_reason():
+            return
+        self.light_restored = True
+        if not self.saved_lighting:
+            return
+        for zone in range(4):
+            state = self.saved_lighting["zones"].get(zone)
+            if state is None:
+                continue
+            on = state.get("on", True)
+            self.light.set_power(zone, on)
+            if on:
+                self.light.set_zone(
+                    zone, state.get("effect") or 0,
+                    state.get("brightness") if state.get("brightness") is not None else 128,
+                    state.get("speed") if state.get("speed") is not None else 3,
+                    state.get("orientation") or 0,
+                    state.get("r") if state.get("r") is not None else 255,
+                    state.get("g") if state.get("g") is not None else 186 if zone == 0 else 0,
+                    state.get("b") or 0)
+        if self.saved_lighting.get("kbdled") is False:
+            self.light.keyboard_led_always_on(30)
+            write_atomic(self.kbdled_path, "0\n")
+        if self.saved_lighting.get("winlock") is True:
+            self.light.win_lock(True)
+            write_atomic(self.winlock_path, "1\n")
 
     def remembered(self, path, default=None):
         try:
@@ -777,14 +897,20 @@ class Bridge:
                     ok = self.light.win_lock(value)
                     if ok:
                         write_atomic(self.winlock_path, "1\n" if value else "0\n")
+                        self.saved_lighting["winlock"] = bool(value)
+                        self.save_saved()
                 elif kind == "kbdled":
                     # The vendor app sends 0 for "always on" and 30 for the
                     # default 30-second timeout.
                     ok = self.light.keyboard_led_always_on(0 if value else 30)
                     if ok:
                         write_atomic(self.kbdled_path, "1\n" if value else "0\n")
+                        self.saved_lighting["kbdled"] = bool(value)
+                        self.save_saved()
                 elif kind == "light":
                     ok = self.set_all_zones(value)
+                    if ok:
+                        self.remember_onoff(bool(value))
                 elif kind == "lightrefresh":
                     ok = self.refresh_lighting(force=True)
                 acted = True
@@ -896,6 +1022,9 @@ class Bridge:
                 "r": req.get("r", base.get("r", 255)),
                 "g": req.get("g", base.get("g", 186 if zone == 0 else 0)),
                 "b": req.get("b", base.get("b", 0)),
+                # A zone closed by power report must stay closed after boot,
+                # whatever its cached brightness says.
+                "on": not (req.get("on") is False or req.get("power") is False),
             }
             for index, item in enumerate(self.light_zones):
                 if item.get("zone") == zone:
@@ -903,6 +1032,8 @@ class Bridge:
                     break
             else:
                 self.light_zones.append(state)
+        self.remember_lighting(
+            [s for s in self.light_zones if s.get("zone") in zones])
 
         if "power" in req and req["power"] is False:
             return
@@ -926,6 +1057,9 @@ class Bridge:
         # The inbox is checked often (a click should feel immediate) while the
         # published state keeps its own, slower cadence.
         os.makedirs(self.state_dir, exist_ok=True)
+        # The keyboard page's last config goes back to the controller before
+        # the first poll, so the lights come up as the user left them.
+        self.restore_lighting()
         step = 0.2
         publish_every = max(1, int(round(self.interval / step)))
         ticks = 0
@@ -1010,6 +1144,55 @@ def self_test():
     check(parse_light_request('{"zone":0,"shell":"rm -rf /"}') is None,
           "unknown light request fields are rejected")
 
+    # The keyboard-page config is saved for the boot restore, with every
+    # out-of-range or wrongly typed field dropped on reload.
+    import tempfile
+    class Stub:
+        pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = Stub()
+        stub.saved_path = os.path.join(tmp, "lighting.json")
+        stub.saved_lighting = {}
+        stub.lighting_off_path = os.path.join(tmp, "lighting-off")
+        stub.kbdled_path = os.path.join(tmp, "kbdled")
+        stub.winlock_path = os.path.join(tmp, "winlock")
+        stub.light = Stub()
+        stub.save_saved = lambda: write_atomic(
+            stub.saved_path,
+            json.dumps(stub.saved_lighting, separators=(",", ":")) + "\n")
+        stub.light.blocked_reason = lambda: None
+        calls = []
+        stub.light.set_power = lambda zone, on: calls.append(("power", zone, on)) or True
+        stub.light.set_zone = lambda zone, *a: calls.append(("zone", zone) + a) or True
+        stub.light.keyboard_led_always_on = lambda m: calls.append(("kbdled", m)) or True
+        stub.light.win_lock = lambda on: calls.append(("winlock", on)) or True
+        stub.light_restored = False
+
+        Bridge.remember_lighting(stub, [
+            {"zone": 0, "effect": 4, "brightness": 200, "speed": 5,
+             "orientation": 0, "r": 10, "g": 20, "b": 30, "on": True},
+            {"zone": 2, "effect": 0, "brightness": 0, "speed": 3,
+             "orientation": 0, "r": 1, "g": 2, "b": 3, "on": False},
+            {"zone": 1, "effect": 99, "brightness": "x", "speed": -1,
+             "orientation": 0, "r": 1, "g": 2, "b": 3, "on": True}])
+        stub.saved_lighting = Bridge.load_saved(stub)
+        check(stub.saved_lighting["zones"][0]["r"] == 10, "saved zone values reload")
+        check(stub.saved_lighting["zones"][2]["on"] is False, "saved zone off reloads")
+        check(stub.saved_lighting["zones"][1]["effect"] is None,
+              "out-of-range saved fields reload as empty")
+
+        Bridge.restore_lighting(stub)
+        check(("power", 2, False) in calls, "restore closes the zone saved off")
+        check(("zone", 0, 4, 200, 5, 0, 10, 20, 30) in calls, "restore replays the saved zone")
+        check(not any(c[0] == "kbdled" for c in calls),
+              "restore leaves kbdled alone when nothing was saved")
+
+        stub.saved_lighting["kbdled"] = False
+        stub.calls = calls
+        Bridge.restore_lighting(stub)   # already restored, must be a no-op
+        check(not any(c[0] == "kbdled" for c in calls), "restore runs once")
+
     # Inbox handling: a known name is consumed, an unknown one is dropped.
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
@@ -1082,6 +1265,8 @@ def main(argv):
     parser = argparse.ArgumentParser(description="EC bridge for the system monitor widget")
     parser.add_argument("--interval", type=float, default=1.5, help="seconds between readings")
     parser.add_argument("--state-dir", default="/run/Hasee-HBE6S-Control-Center")
+    parser.add_argument("--persist-dir", default="/var/lib/Hasee-HBE6S-Control-Center",
+                        help="persistent directory for the keyboard-lighting config")
     parser.add_argument("--inbox", default=os.environ.get("EC_BRIDGE_INBOX", ""),
                         help="directory whose file names are commands")
     parser.add_argument("--ec-ram", default="/sys/kernel/debug/ec/ec0/io")
@@ -1103,7 +1288,8 @@ def main(argv):
 
     port = Port().open()
     try:
-        Bridge(Ec(port), args.state_dir, args.inbox, args.interval, args.ec_ram).run(stop)
+        Bridge(Ec(port), args.state_dir, args.inbox, args.interval, args.ec_ram,
+               persist_dir=args.persist_dir).run(stop)
     finally:
         port.close()
     return 0
