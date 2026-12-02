@@ -237,6 +237,22 @@ Panel {
 
   function lightOff() {
     if (lightProc.running) return
+    // The off click must flip the button at once, and the override must match
+    // what the bridge will publish (brightness 0, colours kept) so it clears
+    // on confirmation instead of sticking forever.
+    var cur = root.lightCurrent || {}
+    var over = {}
+    over.effect = typeof cur.effect === "number" ? cur.effect : 0
+    over.brightness = 0
+    over.speed = typeof cur.speed === "number" ? cur.speed : 3
+    over.orientation = typeof cur.orientation === "number" ? cur.orientation : 0
+    over.r = typeof cur.r === "number" ? cur.r : 255
+    over.g = typeof cur.g === "number" ? cur.g : 186
+    over.b = typeof cur.b === "number" ? cur.b : 0
+    over.zone = lightZone
+    var next = Object.assign({}, lightOverrides)
+    next[lightZone] = over
+    lightOverrides = next
     lightProc.command = ["bash", lightSetPath, "off", String(lightZone)]
     lightProc.running = true
     root.refreshBurst()
@@ -251,6 +267,18 @@ Panel {
     var r = typeof cur.r === "number" ? cur.r : 255
     var g = typeof cur.g === "number" ? cur.g : 186
     var b = typeof cur.b === "number" ? cur.b : 0
+    var over = {}
+    over.effect = effect
+    over.brightness = brightness
+    over.speed = typeof cur.speed === "number" ? cur.speed : 3
+    over.orientation = typeof cur.orientation === "number" ? cur.orientation : 0
+    over.r = r
+    over.g = g
+    over.b = b
+    over.zone = lightZone
+    var next = Object.assign({}, lightOverrides)
+    next[lightZone] = over
+    lightOverrides = next
     lightProc.command = ["bash", lightSetPath, String(root.lightZone), String(effect),
       String(brightness), String(r), String(g), String(b), "3"]
     lightProc.running = true
