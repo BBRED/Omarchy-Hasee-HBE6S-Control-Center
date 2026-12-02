@@ -371,7 +371,9 @@ Panel {
       var devices = e.usb && e.usb !== "" ? root.socketDevices(e.usb) : []
       if (devices.length > 0 || root.portEntryConnected(e))
         kept.push({ entry: e, devices: devices })
-      else
+      else if ((e.label || "") !== "USB")
+        // A bare "USB" entry adds nothing to the summary; it appears as its
+        // own row the moment something is plugged into it.
         emptyNames.push(e.label || e.usb || e.display || e.ethernet || "")
     }
     return { kept: kept, emptyNames: emptyNames }
@@ -444,17 +446,6 @@ Panel {
       return false
     }
     return false
-  }
-
-  // The fastest link rate on a socket, for the row's right side: the device
-  // lines below name what is attached, the rate is what the row itself says.
-  function socketSpeed(devices) {
-    var best = 0
-    for (var i = 0; i < devices.length; i++) {
-      var v = parseFloat(devices[i].speed)
-      if (isFinite(v) && v > best) best = v
-    }
-    return best > 0 ? speedText(best) : ""
   }
 
   // The display line of a docked Type-C socket, shown under the USB devices
@@ -3398,15 +3389,12 @@ Panel {
                         StatRow {
                           width: parent.width
                           label: modelData.entry.label || modelData.entry.usb || modelData.entry.display || modelData.entry.ethernet || ""
-                          // A USB socket lists its devices underneath and
-                          // shows the link rate on the right; the others
-                          // have no list, so they say what is plugged in.
-                          // A USB socket lists its devices underneath and
-                          // shows the link rate on the right; a display-only
-                          // dock says nothing here, its line below tells the
-                          // mode. The others say what is plugged in.
+                          // A USB socket lists its devices underneath; the
+                          // row itself says nothing while something is
+                          // attached. A display-only dock has its line below
+                          // too. The others say what is plugged in.
                           value: modelData.devices.length > 0
-                            ? root.socketSpeed(modelData.devices)
+                            ? ""
                             : (root.entryDisplayText(modelData.entry) !== ""
                                 ? "" : root.portEntryText(modelData.entry))
                         }
