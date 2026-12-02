@@ -801,9 +801,16 @@ class Bridge:
                     state.get("r") if state.get("r") is not None else 255,
                     state.get("g") if state.get("g") is not None else 186 if zone == 0 else 0,
                     state.get("b") or 0)
+        # The keyboard-light-always-on switch is a timeout report the
+        # controller forgets at power-off. Its factory default is a 30 s
+        # timeout, so "always on" has to be sent again at every boot, not just
+        # when the saved switch says off.
         if self.saved_lighting.get("kbdled") is False:
             self.light.keyboard_led_always_on(30)
             write_atomic(self.kbdled_path, "0\n")
+        else:
+            self.light.keyboard_led_always_on(0)
+            write_atomic(self.kbdled_path, "1\n")
         if self.saved_lighting.get("winlock") is True:
             self.light.win_lock(True)
             write_atomic(self.winlock_path, "1\n")
@@ -1185,13 +1192,12 @@ def self_test():
         Bridge.restore_lighting(stub)
         check(("power", 2, False) in calls, "restore closes the zone saved off")
         check(("zone", 0, 4, 200, 5, 0, 10, 20, 30) in calls, "restore replays the saved zone")
-        check(not any(c[0] == "kbdled" for c in calls),
-              "restore leaves kbdled alone when nothing was saved")
+        check(("kbdled", 0) in calls,
+              "restore sends always-on by default (factory timeout is 30 s)")
 
         stub.saved_lighting["kbdled"] = False
-        stub.calls = calls
         Bridge.restore_lighting(stub)   # already restored, must be a no-op
-        check(not any(c[0] == "kbdled" for c in calls), "restore runs once")
+        check(("kbdled", 30) not in calls, "restore runs once")
 
     # Inbox handling: a known name is consumed, an unknown one is dropped.
     import tempfile
