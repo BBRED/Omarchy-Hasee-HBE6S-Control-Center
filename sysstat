@@ -998,13 +998,14 @@ disk_json() {
 ports_json() {
   local out="" conn status name dev mode
 
-  # Monitor model names, from the compositor's EDID read. The raw description
-  # is "vendor Corporation model serial" — drop the corporate suffix, the
-  # serial (8+ digit tail) and a short uppercase suffix like "NU", so the
-  # line reads "Xiaomi Mi 27".
+  # Monitor model names and refresh rates, from the compositor's EDID read.
+  # The raw description is "vendor Corporation model serial" — drop the
+  # corporate suffix, the serial (8+ digit tail) and a short uppercase
+  # suffix like "NU", so the line reads "Xiaomi Mi 27".
   declare -A monitor_names=()
+  declare -A monitor_hz=()
   if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-    while IFS=$'\t' read -r mon_name mon_desc; do
+    while IFS=$'\t' read -r mon_name mon_desc mon_hz; do
       [[ -n $mon_name ]] || continue
       mon_desc=${mon_desc// Corporation/}
       mon_desc=${mon_desc// Co\./}
@@ -1016,8 +1017,9 @@ ports_json() {
         mon_desc=${mon_desc% *}
       fi
       monitor_names[$mon_name]=${mon_desc:-}
+      [[ -n $mon_hz ]] && monitor_hz[$mon_name]=$(printf '%.0f' "$mon_hz" 2>/dev/null)
     done < <(hyprctl -j monitors 2>/dev/null |
-      jq -r '.[] | .name + "\t" + (.description // "")' 2>/dev/null)
+      jq -r '.[] | .name + "\t" + (.description // "") + "\t" + (.refreshRate | tostring)' 2>/dev/null)
   fi
 
   # Display outputs: HDMI and DisplayPort connectors.
@@ -1029,10 +1031,12 @@ ports_json() {
     status=$(cat "$conn/status" 2>/dev/null) || continue
     [[ $status == connected || $status == disconnected ]] || continue
     mode=$(cat "$conn/modes" 2>/dev/null | head -n 1)
-    local mon_desc
+    local mon_desc mon_hz
     mon_desc=${monitor_names[${name#card*-}]:-}
+    mon_hz=${monitor_hz[${name#card*-}]:-}
     out=$out${out:+,}$(printf '{"kind":"display","name":"%s","state":"%s","detail":"%s","model":"%s"}' \
-      "$(json_str "${name#card*-}")" "$status" "$(json_str "${mode:-}")" "$(json_str "$mon_desc")")
+      "$(json_str "${name#card*-}")" "$status" \
+      "$(json_str "${mode:-}${mon_hz:+ @ ${mon_hz} Hz}")" "$(json_str "$mon_desc")")
   done
 
   # The Ethernet socket: a link that is up means a cable is in it. The socket
