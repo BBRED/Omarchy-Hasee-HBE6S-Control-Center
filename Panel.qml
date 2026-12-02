@@ -218,7 +218,6 @@ Panel {
   readonly property string procKillPath: decodePath(Qt.resolvedUrl("proc-kill"))
 
   function setLight(effect, brightness, r, g, b) {
-    if (lightProc.running) return
     var over = {}
     var cur = root.lightCurrent || {}
     over.effect = effect
@@ -229,14 +228,12 @@ Panel {
     var next = Object.assign({}, lightOverrides)
     next[lightZone] = over
     lightOverrides = next
-    lightProc.command = ["bash", lightSetPath, String(lightZone), String(effect),
-      String(brightness), String(r), String(g), String(b), "3"]
-    lightProc.running = true
+    sendLight(["bash", lightSetPath, String(lightZone), String(effect),
+      String(brightness), String(r), String(g), String(b), "3"])
     root.refreshBurst()
   }
 
   function lightOff() {
-    if (lightProc.running) return
     // The off click must flip the button at once, and the override must match
     // what the bridge will publish (brightness 0, colours kept) so it clears
     // on confirmation instead of sticking forever.
@@ -253,13 +250,11 @@ Panel {
     var next = Object.assign({}, lightOverrides)
     next[lightZone] = over
     lightOverrides = next
-    lightProc.command = ["bash", lightSetPath, "off", String(lightZone)]
-    lightProc.running = true
+    sendLight(["bash", lightSetPath, "off", String(lightZone)])
     root.refreshBurst()
   }
 
   function lightOn() {
-    if (lightProc.running) return
     var cur = root.lightCurrent || {}
     var effect = typeof cur.effect === "number" ? cur.effect : 0
     var brightness = typeof cur.brightness === "number" && cur.brightness > 0
@@ -279,9 +274,8 @@ Panel {
     var next = Object.assign({}, lightOverrides)
     next[lightZone] = over
     lightOverrides = next
-    lightProc.command = ["bash", lightSetPath, String(root.lightZone), String(effect),
-      String(brightness), String(r), String(g), String(b), "3"]
-    lightProc.running = true
+    sendLight(["bash", lightSetPath, String(root.lightZone), String(effect),
+      String(brightness), String(r), String(g), String(b), "3"])
     root.refreshBurst()
   }
 
@@ -966,7 +960,30 @@ Panel {
 
   Process {
     id: lightProc
-    onExited: function(exitCode) { root.refreshBurst() }
+    onExited: function(exitCode) {
+      root.refreshBurst()
+      // A click that arrived while this one was still going is queued, not
+      // dropped: the last request runs the moment the helper exits.
+      if (root.pendingLight !== null) {
+        var args = root.pendingLight
+        root.pendingLight = null
+        lightProc.command = args
+        lightProc.running = true
+      }
+    }
+  }
+
+  // The args of a lighting click that arrived while the previous helper was
+  // still running.
+  property var pendingLight: null
+
+  // light-set only drops a request file into the bridge's inbox, so the
+  // helper exits within milliseconds; a queue still keeps rapid clicks from
+  // being swallowed while one is in flight.
+  function sendLight(args) {
+    if (lightProc.running) { pendingLight = args; return }
+    lightProc.command = args
+    lightProc.running = true
   }
 
   // A command is picked up within ~0.2 s and republished at once, so read the
