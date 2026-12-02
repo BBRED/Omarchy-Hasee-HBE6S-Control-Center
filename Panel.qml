@@ -457,24 +457,18 @@ Panel {
     return best > 0 ? speedText(best) : ""
   }
 
-  // A docked Type-C socket carries both a display and USB devices. The row's
-  // right side names what each link runs at: the monitor's mode first, then
-  // the USB rate, falling back to the plain connected/empty text.
-  function portRowValue(entry, devices) {
-    var bits = []
-    if (entry.display && entry.display !== "") {
-      for (var i = 0; i < ports.length; i++) {
-        var p = ports[i]
-        if (p.kind === "display" && p.name === entry.display
-            && p.state === "connected" && p.detail !== "")
-          bits.push(p.detail)
+  // The display line of a docked Type-C socket, shown under the USB devices
+  // like any other attached device. Empty when nothing is driving it.
+  function entryDisplayText(entry) {
+    if (!entry.display || entry.display === "") return ""
+    for (var i = 0; i < ports.length; i++) {
+      var p = ports[i]
+      if (p.kind === "display" && p.name === entry.display) {
+        if (p.state !== "connected") return ""
+        return p.detail !== "" ? p.detail : strings.t("ports.plugged")
       }
     }
-    if (entry.usb && entry.usb !== "" && devices.length > 0) {
-      var s = socketSpeed(devices)
-      if (s !== "") bits.push(s)
-    }
-    return bits.length > 0 ? bits.join(" \u00b7 ") : portEntryText(entry)
+    return ""
   }
 
   // What the row says: the attached device when one is known, the port's own
@@ -3396,11 +3390,14 @@ Panel {
                           // A USB socket lists its devices underneath and
                           // shows the link rate on the right; the others
                           // have no list, so they say what is plugged in.
-                          value: modelData.entry.usb && modelData.entry.usb !== ""
-                            ? (modelData.devices.length > 0
-                                ? root.portRowValue(modelData.entry, modelData.devices)
-                                : root.portEntryText(modelData.entry))
-                            : root.portEntryText(modelData.entry)
+                          // A USB socket lists its devices underneath and
+                          // shows the link rate on the right; a display-only
+                          // dock says nothing here, its line below tells the
+                          // mode. The others say what is plugged in.
+                          value: modelData.devices.length > 0
+                            ? root.socketSpeed(modelData.devices)
+                            : (root.entryDisplayText(modelData.entry) !== ""
+                                ? "" : root.portEntryText(modelData.entry))
                         }
 
                         Repeater {
@@ -3412,6 +3409,13 @@ Panel {
                             label: "\u21b3 " + modelData.name
                             value: root.busText(modelData)
                           }
+                        }
+
+                        StatRow {
+                          width: parent.width
+                          visible: root.entryDisplayText(modelData.entry) !== ""
+                          label: "\u21b3 " + strings.t("ports.display")
+                          value: root.entryDisplayText(modelData.entry)
                         }
                       }
                     }
