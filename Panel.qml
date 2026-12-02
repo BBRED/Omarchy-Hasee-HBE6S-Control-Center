@@ -457,6 +457,26 @@ Panel {
     return best > 0 ? speedText(best) : ""
   }
 
+  // A docked Type-C socket carries both a display and USB devices. The row's
+  // right side names what each link runs at: the monitor's mode first, then
+  // the USB rate, falling back to the plain connected/empty text.
+  function portRowValue(entry, devices) {
+    var bits = []
+    if (entry.display && entry.display !== "") {
+      for (var i = 0; i < ports.length; i++) {
+        var p = ports[i]
+        if (p.kind === "display" && p.name === entry.display
+            && p.state === "connected" && p.detail !== "")
+          bits.push(p.detail)
+      }
+    }
+    if (entry.usb && entry.usb !== "" && devices.length > 0) {
+      var s = socketSpeed(devices)
+      if (s !== "") bits.push(s)
+    }
+    return bits.length > 0 ? bits.join(" \u00b7 ") : portEntryText(entry)
+  }
+
   // What the row says: the attached device when one is known, the port's own
   // state when the kernel reports it, and "empty" for a socket nothing can
   // report on.
@@ -3378,7 +3398,7 @@ Panel {
                           // have no list, so they say what is plugged in.
                           value: modelData.entry.usb && modelData.entry.usb !== ""
                             ? (modelData.devices.length > 0
-                                ? root.socketSpeed(modelData.devices)
+                                ? root.portRowValue(modelData.entry, modelData.devices)
                                 : root.portEntryText(modelData.entry))
                             : root.portEntryText(modelData.entry)
                         }
