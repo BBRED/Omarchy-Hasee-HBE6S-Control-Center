@@ -998,6 +998,16 @@ disk_json() {
 ports_json() {
   local out="" conn status name dev mode
 
+  # Monitor model names, from the compositor's EDID read: a connected display
+  # then reads "3840x2160 · DELL U2723QE" instead of a bare mode.
+  declare -A monitor_names=()
+  if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    while IFS=$'\t' read -r mon_name mon_desc; do
+      [[ -n $mon_name ]] && monitor_names[$mon_name]=${mon_desc:-}
+    done < <(hyprctl -j monitors 2>/dev/null |
+      jq -r '.[] | .name + "\t" + (.description // "")' 2>/dev/null)
+  fi
+
   # Display outputs: HDMI and DisplayPort connectors.
   for conn in /sys/class/drm/card*-*/; do
     conn=${conn%/}
@@ -1007,8 +1017,11 @@ ports_json() {
     status=$(cat "$conn/status" 2>/dev/null) || continue
     [[ $status == connected || $status == disconnected ]] || continue
     mode=$(cat "$conn/modes" 2>/dev/null | head -n 1)
+    local mon_desc dot
+    mon_desc=${monitor_names[${name#card*-}]:-}
+    dot=$'\u00b7'
     out=$out${out:+,}$(printf '{"kind":"display","name":"%s","state":"%s","detail":"%s"}' \
-      "$(json_str "${name#card*-}")" "$status" "$(json_str "${mode:-}")")
+      "$(json_str "${name#card*-}")" "$status" "$(json_str "${mode:-}${mon_desc:+ $dot $mon_desc}")")
   done
 
   # The Ethernet socket: a link that is up means a cable is in it. The socket
