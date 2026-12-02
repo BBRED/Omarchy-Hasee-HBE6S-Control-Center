@@ -2581,36 +2581,40 @@ Panel {
                   { r: 255, g: 186, b: 0 },
                   { r: 168, g: 85, b: 247 }
                 ]
-                Button {
+                Rectangle {
                   id: colourButton
                   required property var modelData
-                  // The swatch paints its colour through `background`, which
-                  // would also cover the selected fill, so the chosen state
-                  // is drawn as a thick white ring with a dark outline
-                  // outside it: bright against every swatch colour, and
-                  // visible on both light and dark themes.
+                  // A plain colour tile instead of the kit Button: the kit
+                  // paints a grey hover fill that washes the swatch out, and
+                  // the old black selection ring fought the colour. Selection
+                  // is now a 3 px ring in the theme foreground, and hover
+                  // only thins the outline, so the colour never changes.
                   readonly property bool chosen: root.lightCurrent !== null
                     && root.lightCurrent.r === modelData.r
                     && root.lightCurrent.g === modelData.g
                     && root.lightCurrent.b === modelData.b
-                  readonly property var _blackSpec: ({ color: "#000000", widths: { top: 3, right: 3, bottom: 3, left: 3 } })
                   width: colourRow.cellWidth
                   height: Style.spacing.controlHeight
-                  fontSize: Style.font.caption
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  bordered: !chosen
-                  background: Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
-                  // A 3 px black ring, drawn through the same borderSpec
-                  // path the kit's buttons use so it composes with the
-                  // swatch instead of being painted over by it.
-                  borderSpec: chosen
-                    ? Border.withWidth(_blackSpec, Style.space(3))
-                    : undefined
+                  radius: Style.cornerRadius
+                  color: Qt.rgba(modelData.r / 255, modelData.g / 255,
+                                 modelData.b / 255, 1)
+                  border.width: chosen ? 3 : (hover.containsMouse ? 2 : 0)
+                  border.color: root.foreground
+                  Behavior on border.width {
+                    NumberAnimation { duration: Style.duration(120) }
+                  }
 
-                  onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
-                    root.lightCurrent ? root.lightCurrent.brightness : 128,
-                    modelData.r, modelData.g, modelData.b)
+                  MouseArea {
+                    id: hover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.setLight(
+                      root.lightCurrent ? root.lightCurrent.effect : 0,
+                      root.lightCurrent ? root.lightCurrent.brightness : 128,
+                      colourButton.modelData.r, colourButton.modelData.g,
+                      colourButton.modelData.b)
+                  }
                 }
               }
             }
