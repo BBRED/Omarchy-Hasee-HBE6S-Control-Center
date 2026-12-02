@@ -139,10 +139,21 @@ Panel {
   readonly property int kbdledState: kbdledOverride >= 0
     ? kbdledOverride
     : (root.lighting && root.lighting.kbdled !== null ? root.lighting.kbdled : 1)
+
+  // The zone's effect / brightness / colour also get an optimistic override:
+  // a set takes about a second to reach the published state file, and the
+  // swatches must light up on the click, not after it. The override holds the
+  // last clicked values per zone and clears as soon as the bridge reports
+  // what was asked for.
+  property var lightOverrides: ({})
   readonly property var lightCurrent: {
+    var over = lightOverrides[lightZone]
+    var base = null
     for (var i = 0; i < lightZones.length; i++)
-      if (lightZones[i].zone === lightZone) return lightZones[i]
-    return null
+      if (lightZones[i].zone === lightZone) base = lightZones[i]
+    if (!base) return over !== undefined ? over : null
+    if (over !== undefined) return over
+    return base
   }
   readonly property var disk: stats && stats.disk ? stats.disk : null
   readonly property var procs: stats && Array.isArray(stats.procs) ? stats.procs : []
@@ -208,6 +219,16 @@ Panel {
 
   function setLight(effect, brightness, r, g, b) {
     if (lightProc.running) return
+    var over = {}
+    var cur = root.lightCurrent || {}
+    over.effect = effect
+    over.brightness = brightness
+    over.r = r; over.g = g; over.b = b
+    over.speed = typeof cur.speed === "number" ? cur.speed : 3
+    over.zone = lightZone
+    var next = Object.assign({}, lightOverrides)
+    next[lightZone] = over
+    lightOverrides = next
     lightProc.command = ["bash", lightSetPath, String(lightZone), String(effect),
       String(brightness), String(r), String(g), String(b), "3"]
     lightProc.running = true
@@ -1064,6 +1085,23 @@ Panel {
         var freshKbdled = freshLighting ? freshLighting.kbdled : null
         if (freshKbdled === root.kbdledOverride)
           root.kbdledOverride = -1
+      }
+      // Lighting overrides clear per zone, once the bridge reports the exact
+      // values that were clicked.
+      var freshZones = freshLighting ? freshLighting.zones : []
+      for (var zoneKey in root.lightOverrides) {
+        var wanted = root.lightOverrides[zoneKey]
+        for (var zi = 0; zi < freshZones.length; zi++) {
+          var fz = freshZones[zi]
+          if (fz.zone === Number(zoneKey)
+              && fz.effect === wanted.effect && fz.brightness === wanted.brightness
+              && fz.r === wanted.r && fz.g === wanted.g && fz.b === wanted.b) {
+            var next = Object.assign({}, root.lightOverrides)
+            delete next[zoneKey]
+            root.lightOverrides = next
+            break
+          }
+        }
       }
       // The display override lives until its own process exits, which is when
       // hyprsunset has taken the new temperature.
@@ -2516,14 +2554,32 @@ Panel {
                   { r: 168, g: 85, b: 247 }
                 ]
                 Button {
+                  id: colourButton
                   required property var modelData
+                  // The swatch paints its colour through `background`, which
+                  // would also cover the selected fill, so the chosen state
+                  // is drawn as a thick white ring with a dark outline
+                  // outside it: bright against every swatch colour, and
+                  // visible on both light and dark themes.
+                  readonly property bool chosen: root.lightCurrent !== null
+                    && root.lightCurrent.r === modelData.r
+                    && root.lightCurrent.g === modelData.g
+                    && root.lightCurrent.b === modelData.b
+                  readonly property var _blackSpec: ({ color: "#000000", widths: { top: 3, right: 3, bottom: 3, left: 3 } })
                   width: colourRow.cellWidth
                   height: Style.spacing.controlHeight
                   fontSize: Style.font.caption
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  bordered: true
+                  bordered: !chosen
                   background: Qt.rgba(modelData.r / 255, modelData.g / 255, modelData.b / 255, 1)
+                  // A 3 px black ring, drawn through the same borderSpec
+                  // path the kit's buttons use so it composes with the
+                  // swatch instead of being painted over by it.
+                  borderSpec: chosen
+                    ? Border.withWidth(_blackSpec, Style.space(3))
+                    : undefined
+
                   onClicked: root.setLight(root.lightCurrent ? root.lightCurrent.effect : 0,
                     root.lightCurrent ? root.lightCurrent.brightness : 128,
                     modelData.r, modelData.g, modelData.b)
