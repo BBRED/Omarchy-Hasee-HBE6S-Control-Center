@@ -458,7 +458,8 @@ Panel {
   }
 
   // The display line of a docked Type-C socket, shown under the USB devices
-  // like any other attached device. Empty when nothing is driving it.
+  // like any other attached device: the EDID model on the left, the
+  // resolution mode on the right. Empty when nothing is driving it.
   function entryDisplayText(entry) {
     if (!entry.display || entry.display === "") return ""
     for (var i = 0; i < ports.length; i++) {
@@ -467,6 +468,16 @@ Panel {
         if (p.state !== "connected") return ""
         return p.detail !== "" ? p.detail : strings.t("ports.plugged")
       }
+    }
+    return ""
+  }
+
+  function entryDisplayModel(entry) {
+    if (!entry.display || entry.display === "") return ""
+    for (var i = 0; i < ports.length; i++) {
+      var p = ports[i]
+      if (p.kind === "display" && p.name === entry.display && p.state === "connected")
+        return p.model || ""
     }
     return ""
   }
@@ -3414,7 +3425,10 @@ Panel {
                         StatRow {
                           width: parent.width
                           visible: root.entryDisplayText(modelData.entry) !== ""
-                          label: "\u21b3 " + strings.t("ports.display")
+                            || root.entryDisplayModel(modelData.entry) !== ""
+                          label: "\u21b3 " + (root.entryDisplayModel(modelData.entry) !== ""
+                            ? root.entryDisplayModel(modelData.entry)
+                            : strings.t("ports.display"))
                           value: root.entryDisplayText(modelData.entry)
                         }
                       }
