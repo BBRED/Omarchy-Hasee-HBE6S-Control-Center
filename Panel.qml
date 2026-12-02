@@ -452,6 +452,17 @@ Panel {
     return false
   }
 
+  // The fastest link rate on a socket, for the row's right side: the device
+  // lines below name what is attached, the rate is what the row itself says.
+  function socketSpeed(devices) {
+    var best = 0
+    for (var i = 0; i < devices.length; i++) {
+      var v = parseFloat(devices[i].speed)
+      if (isFinite(v) && v > best) best = v
+    }
+    return best > 0 ? speedText(best) : ""
+  }
+
   // What the row says: the attached device when one is known, the port's own
   // state when the kernel reports it, and "empty" for a socket nothing can
   // report on.
@@ -3345,11 +3356,13 @@ Panel {
                         StatRow {
                           width: parent.width
                           label: modelData.entry.label || modelData.entry.usb || modelData.entry.display || modelData.entry.ethernet || ""
-                          // A USB socket lists its devices underneath, so it
-                          // needs no word here. The others have no list, so
-                          // they say what is plugged in.
+                          // A USB socket lists its devices underneath and
+                          // shows the link rate on the right; the others
+                          // have no list, so they say what is plugged in.
                           value: modelData.entry.usb && modelData.entry.usb !== ""
-                            ? (modelData.devices.length > 0 ? "" : root.portEntryText(modelData.entry))
+                            ? (modelData.devices.length > 0
+                                ? root.socketSpeed(modelData.devices)
+                                : root.portEntryText(modelData.entry))
                             : root.portEntryText(modelData.entry)
                         }
 
