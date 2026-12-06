@@ -1821,6 +1821,47 @@ Panel {
             fontFamily: root.fontFamily
           }
 
+          // Temperature and frequency sit side by side as the first row,
+          // right under the section title; when either card is missing its
+          // partner takes the full width.
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            readonly property real cellWidth: (width - spacing) / 2
+
+            CardBox {
+              width: visible
+                ? (root.cpu !== null && root.cpu.temp !== null ? parent.cellWidth : parent.width)
+                : 0
+              visible: root.cpu !== null && root.cpu.temp !== null
+
+              Meter {
+                label: strings.t("panel.temperature")
+                value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
+                fraction: fill(root.cpu ? root.cpu.temp : null, 100)
+                fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
+              }
+            }
+
+            CardBox {
+              width: visible
+                ? (root.cpu !== null && root.cpu.freqCur !== null ? parent.cellWidth : parent.width)
+                : 0
+              visible: root.cpu !== null && root.cpu.freqCur !== null
+
+              Meter {
+                label: strings.t("panel.frequency")
+                value: root.cpu && root.cpu.freqCur !== null
+                  ? numbered(root.cpu.freqCur, 0)
+                    + (root.cpu.freqMax !== null
+                      ? " / " + numbered(root.cpu.freqMax, 0) : "") + " MHz"
+                  : ""
+                fraction: fill(root.cpu ? root.cpu.freqCur : null, root.cpu && root.cpu.freqMax !== null ? root.cpu.freqMax : 1)
+              }
+            }
+          }
+
           // 使用率 card: one bar per logical CPU, all on the same 0..100%
           // scale, plus the average across cores.
           CardBox {
@@ -1988,36 +2029,6 @@ Panel {
             }
           }
 
-          CardBox {
-            width: parent.width
-            visible: root.cpu !== null && root.cpu.temp !== null
-
-            Meter {
-              label: strings.t("panel.temperature")
-              value: root.cpu && root.cpu.temp !== null ? root.celsius(root.cpu.temp) : ""
-              fraction: fill(root.cpu ? root.cpu.temp : null, 100)
-              fillColor: heatColor(root.cpu ? root.cpu.temp : null, 80, 90)
-            }
-          }
-
-          // Frequency gets the same bar as usage and temperature: the fill is
-          // the current clock against the highest it can reach, shown as
-          // current / max without a prefix.
-          CardBox {
-            width: parent.width
-            visible: root.cpu !== null && root.cpu.freqCur !== null
-
-            Meter {
-              label: strings.t("panel.frequency")
-              value: root.cpu && root.cpu.freqCur !== null
-                ? numbered(root.cpu.freqCur, 0)
-                  + (root.cpu.freqMax !== null
-                    ? " / " + numbered(root.cpu.freqMax, 0) : "") + " MHz"
-                : ""
-              fraction: fill(root.cpu ? root.cpu.freqCur : null, root.cpu && root.cpu.freqMax !== null ? root.cpu.freqMax : 1)
-            }
-          }
-
           // The readings without a bar, in one card at the foot of the page:
           // shown only while the machine reports at least one of them, so an
           // empty card is never left behind.
@@ -2080,55 +2091,75 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          CardBox {
+          // The four meter cards sit two to a row: usage / frequency, then
+          // temperature / vram. When one card of a pair is missing its
+          // partner takes the full width instead of leaving a half-row gap.
+          Row {
             width: parent.width
-            visible: root.gpu !== null && root.gpu.usage !== null
+            spacing: Style.space(6)
 
-            Meter {
-              label: strings.t("panel.usage")
-              value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
-              fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+            readonly property real cellWidth: (width - spacing) / 2
+
+            CardBox {
+              width: parent.width
+              visible: root.gpu !== null && root.gpu.usage !== null
+
+              Meter {
+                label: strings.t("panel.usage")
+                value: root.gpu && root.gpu.usage !== null ? root.percent(root.gpu.usage) : ""
+                fraction: fill(root.gpu ? root.gpu.usage : null, 100)
+              }
+            }
+
+            CardBox {
+              width: visible
+                ? (root.gpu !== null && root.gpu.usage !== null ? parent.cellWidth : parent.width)
+                : 0
+              visible: root.gpu !== null && root.gpu.freqCur !== null
+
+              Meter {
+                label: strings.t("panel.frequency")
+                value: root.gpu && root.gpu.freqCur !== null
+                  ? numbered(root.gpu.freqCur, 0)
+                    + (root.gpu.freqMax !== null ? " / " + numbered(root.gpu.freqMax, 0) : "") + " MHz"
+                  : ""
+                fraction: fill(root.gpu.freqCur, root.gpu.freqMax !== null ? root.gpu.freqMax : 1)
+              }
             }
           }
 
-          CardBox {
+          Row {
             width: parent.width
-            visible: root.gpu !== null && root.gpu.temp !== null
+            spacing: Style.space(6)
 
-            Meter {
-              label: strings.t("panel.temperature")
-              value: root.gpu && root.gpu.temp !== null ? root.celsius(root.gpu.temp) : ""
-              fraction: fill(root.gpu ? root.gpu.temp : null, 100)
-              fillColor: heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+            readonly property real cellWidth: (width - spacing) / 2
+
+            CardBox {
+              width: visible
+                ? (root.gpu !== null && root.gpu.temp !== null ? parent.cellWidth : parent.width)
+                : 0
+              visible: root.gpu !== null && root.gpu.temp !== null
+
+              Meter {
+                label: strings.t("panel.temperature")
+                value: root.gpu && root.gpu.temp !== null ? root.celsius(root.gpu.temp) : ""
+                fraction: fill(root.gpu ? root.gpu.temp : null, 100)
+                fillColor: heatColor(root.gpu ? root.gpu.temp : null, 80, 90)
+              }
             }
-          }
 
-          CardBox {
-            width: parent.width
-            visible: root.gpu !== null && root.gpu.vramTotal !== null
+            CardBox {
+              width: visible
+                ? (root.gpu !== null && root.gpu.temp !== null ? parent.cellWidth : parent.width)
+                : 0
+              visible: root.gpu !== null && root.gpu.vramTotal !== null
 
-            Meter {
-              label: strings.t("panel.vram")
-              value: vramText()
-              fraction: root.gpu && root.gpu.vramUsed !== null && root.gpu.vramTotal
-                ? fill(root.gpu.vramUsed, root.gpu.vramTotal) : 0
-            }
-          }
-
-          // Frequency: current clock against the highest it can reach, shown
-          // as current / max. The fields come with the next Model.js update;
-          // until the worker lands them the card stays hidden.
-          CardBox {
-            width: parent.width
-            visible: root.gpu !== null && root.gpu.freqCur !== null
-
-            Meter {
-              label: strings.t("panel.frequency")
-              value: root.gpu && root.gpu.freqCur !== null
-                ? numbered(root.gpu.freqCur, 0)
-                  + (root.gpu.freqMax !== null ? " / " + numbered(root.gpu.freqMax, 0) : "") + " MHz"
-                : ""
-              fraction: fill(root.gpu.freqCur, root.gpu.freqMax !== null ? root.gpu.freqMax : 1)
+              Meter {
+                label: strings.t("panel.vram")
+                value: vramText()
+                fraction: root.gpu && root.gpu.vramUsed !== null && root.gpu.vramTotal
+                  ? fill(root.gpu.vramUsed, root.gpu.vramTotal) : 0
+              }
             }
           }
 
@@ -2243,28 +2274,32 @@ Panel {
 
         // The GPU's overclock switch sits in its own box, under the GPU's
         // name: it is a different component's control, not another mode of
-        // the thermal one.
-        GroupBox {
+        // the thermal one. The "Graphics" heading stays outside the box, as
+        // a section title like the other pages use.
+        Column {
           width: parent.width
+          spacing: Style.space(8)
           visible: root.tab === 9 && root.ec && root.ec.oc !== null
 
-          Text {
-            textFormat: Text.PlainText
+          PanelSectionHeader {
             text: strings.t("panel.gpu")
-            color: Commons.Util.alpha(root.foreground, 0.65)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            foreground: root.foreground
+            fontFamily: root.fontFamily
           }
 
-          ToggleRow {
-            id: ocToggle
-            label: strings.t("cc.oc")
-            helpText: strings.t("cc.ocHint")
-            value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
-            onToggled: {
-              var turningOn = !(root.ec && root.ec.oc && root.ec.oc.core > 0)
-              ecOverride.oc = { core: turningOn ? 100 : 0, mem: turningOn ? 400 : 0 }
-              root.sendEcCommand(turningOn ? "oc-on" : "oc-off")
+          GroupBox {
+            width: parent.width
+
+            ToggleRow {
+              id: ocToggle
+              label: strings.t("cc.oc")
+              helpText: strings.t("cc.ocHint")
+              value: !!root.ec && root.ec.oc !== null && root.ec.oc.core > 0
+              onToggled: {
+                var turningOn = !(root.ec && root.ec.oc && root.ec.oc.core > 0)
+                ecOverride.oc = { core: turningOn ? 100 : 0, mem: turningOn ? 400 : 0 }
+                root.sendEcCommand(turningOn ? "oc-on" : "oc-off")
+              }
             }
           }
         }
