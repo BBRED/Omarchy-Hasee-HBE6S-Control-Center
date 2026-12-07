@@ -44,9 +44,10 @@ Panel {
   readonly property bool vertical: bar ? bar.vertical : false
 
   readonly property int pollSeconds: Math.max(1, Math.round(Number(setting("refreshIntervalSec", 3))))
-  // The same interval drives the bar and every panel page. What differs is
-  // the set of probes: each page collects only the figures it draws.
-  readonly property int pollInterval: pollSeconds * 1000
+  // With the panel closed the bar only needs to keep its figures warm, so
+  // the poll slows down (borrowed from Murali-lns/omarchy-task-manager's
+  // detail-aware interval): opening the panel flips back to full speed.
+  readonly property int pollInterval: pollSeconds * 1000 * (opened ? 1 : 2)
 
   // The probe groups sysstat knows how to leave out.
   readonly property var allProbeGroups: ["cpu", "gpu", "fan", "memory", "disk",
@@ -1043,6 +1044,14 @@ Panel {
     // same in both states; only the probes differ.
     // A hung probe must never leave the Process running forever: the next
     // poll would wait behind it and the panel would look frozen.
+    // The helper gets a cleared environment: it reads /proc and sysfs and
+    // calls df/nvidia-smi by PATH, so nothing else is inherited (borrowed
+    // from Murali-lns/omarchy-task-manager).
+    clearEnvironment: true
+    environment: ({
+      "PATH": "/usr/bin:/bin",
+      "XDG_RUNTIME_DIR": Quickshell.env("XDG_RUNTIME_DIR") || ""
+    })
     command: root.probeSkip.length > 0
       ? ["timeout", "-k", "1", "3", root.scriptPath, "--skip", root.probeSkip]
       : ["timeout", "-k", "1", "3", root.scriptPath]
