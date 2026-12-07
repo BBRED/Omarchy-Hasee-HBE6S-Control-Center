@@ -1,5 +1,30 @@
 # Hasee HBE6S Control Center
 
+## Install
+
+```bash
+omarchy plugin add https://github.com/BBRED/Omarchy-Hasee-HBE6S-Control-Center.git --enable
+```
+
+## Remove
+
+```bash
+omarchy plugin remove Hasee-HBE6S-Control-Center
+```
+
+## Update
+
+```bash
+omarchy plugin update Hasee-HBE6S-Control-Center
+```
+
+## Credits
+
+The grouped process table (same-name processes collapsed into one expandable
+row, with group end-task) is modelled after
+[Murali-lns/omarchy-task-manager](https://github.com/Murali-lns/omarchy-task-manager).
+
+
 An Omarchy shell bar widget for the machine itself: CPU and GPU usage and
 temperature in the bar, and the rest of the picture — fan speed, video memory,
 power draw, load average, memory, disk I/O, network throughput, the process

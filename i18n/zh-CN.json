@@ -146,6 +146,8 @@
   "proc.empty": "没有可显示的进程数据。",
   "proc.search": "搜索进程名、PID 或端口…",
   "proc.noMatches": "没有匹配的进程。",
+  "proc.group": "按名称分组",
+  "proc.grouped": "取消分组",
   "proc.killHint": "只结束你自己的进程（SIGTERM，必要时 SIGKILL）",
   "values.gb": "%1 GB",
   "tab.settings": "设置",

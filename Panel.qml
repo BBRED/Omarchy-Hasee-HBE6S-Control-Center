@@ -291,10 +291,14 @@ Panel {
   // SIGTERM to SIGKILL only if the process is still there.
   function killProcess(pid) {
     if (!pid || pid <= 1) return
-    if (killProc.running) return
+    if (killProc.running) { killQueue.push(pid); return }
     killProc.command = ["bash", procKillPath, String(pid)]
     killProc.running = true
   }
+
+  // Grouped rows end several processes at once: the ones queued while the
+  // helper is busy run from onExited, one after another.
+  property var killQueue: []
 
   property string displayModeOverride: ""
   function setDisplayMode(mode) {
@@ -971,7 +975,14 @@ Panel {
 
   Process {
     id: killProc
-    onExited: function(exitCode) { root.refreshBurst() }
+    onExited: function(exitCode) {
+      root.refreshBurst()
+      if (root.killQueue.length > 0) {
+        var next = root.killQueue.shift()
+        killProc.command = ["bash", procKillPath, String(next)]
+        killProc.running = true
+      }
+    }
   }
 
   Process {
@@ -2828,6 +2839,77 @@ Panel {
             return rows
           }
 
+          // Grouped view, borrowed from Murali-lns/omarchy-task-manager:
+          // same-name processes collapse into one expandable row whose
+          // figures are the sums of the group, and the action column ends
+          // every process in the group.
+          property bool grouped: false
+          property var expanded: ({})
+
+          readonly property var displayRows: {
+            var rows = sortedProcs
+            var out = []
+            if (!grouped) {
+              for (var i = 0; i < rows.length; i++) {
+                var p = rows[i]
+                out.push({ key: "p" + p.pid, isGroup: false, count: 1, pid: p.pid,
+                  name: p.name, cpu: p.cpu, gpu: p.gpu, memMb: p.memMb,
+                  ports: p.ports, netUpKb: p.netUpKb, netDownKb: p.netDownKb })
+              }
+              return out
+            }
+            var order = []
+            var groups = {}
+            for (var j = 0; j < rows.length; j++) {
+              var q = rows[j]
+              var g = groups[q.name]
+              if (!g) {
+                g = groups[q.name] = { key: "g:" + q.name, isGroup: true, count: 0,
+                  pid: -1, name: q.name, cpu: null, gpu: null, memMb: null,
+                  ports: [], netUpKb: null, netDownKb: null }
+                order.push(g)
+              }
+              g.count += 1
+              if (q.cpu !== null) g.cpu = (g.cpu === null ? 0 : g.cpu) + q.cpu
+              if (q.gpu !== null) g.gpu = (g.gpu === null ? 0 : g.gpu) + q.gpu
+              if (q.memMb !== null) g.memMb = (g.memMb === null ? 0 : g.memMb) + q.memMb
+              if (q.netUpKb !== null) g.netUpKb = (g.netUpKb === null ? 0 : g.netUpKb) + q.netUpKb
+              if (q.netDownKb !== null) g.netDownKb = (g.netDownKb === null ? 0 : g.netDownKb) + q.netDownKb
+              if (q.ports !== "") {
+                var parts = q.ports.split(" ")
+                for (var s = 0; s < parts.length; s++)
+                  if (parts[s] !== "" && g.ports.indexOf(parts[s]) === -1) g.ports.push(parts[s])
+              }
+            }
+            for (var k = 0; k < order.length; k++) {
+              var grp = order[k]
+              grp.ports = grp.ports.join(" ")
+              out.push(grp)
+              if (expanded[grp.name]) {
+                for (var m = 0; m < rows.length; m++) {
+                  var c = rows[m]
+                  if (c.name !== grp.name) continue
+                  out.push({ key: "p" + c.pid, isGroup: false, count: 1, pid: c.pid,
+                    name: c.name, cpu: c.cpu, gpu: c.gpu, memMb: c.memMb,
+                    ports: c.ports, netUpKb: c.netUpKb, netDownKb: c.netDownKb })
+                }
+              }
+            }
+            return out
+          }
+
+          function toggleGroup(name) {
+            var next = {}
+            for (var k in expanded) next[k] = expanded[k]
+            next[name] = !next[name]
+            expanded = next
+          }
+
+          function killGroup(name) {
+            for (var i = 0; i < procs.length; i++)
+              if (procs[i].name === name) killProcess(procs[i].pid)
+          }
+
           // The rows live in a ListModel and are updated in place. Replacing
           // a JS array every poll would rebuild every delegate and yank the
           // list back to the top in the middle of a scroll.
@@ -2838,6 +2920,7 @@ Panel {
             // which would leave the delegate's required properties unbound.
             // Every numeric field is >= 0 when read, so -1 marks "no reading".
             return {
+              key: p.key, isGroup: p.isGroup, count: p.count,
               pid: p.pid, name: p.name,
               cpu: p.cpu === null ? -1 : p.cpu,
               gpu: p.gpu === null ? -1 : p.gpu,
@@ -2862,23 +2945,23 @@ Panel {
             }
             // Drop the rows whose process has gone.
             var wanted = {}
-            for (var i = 0; i < rows.length; i++) wanted[rows[i].pid] = true
+            for (var i = 0; i < rows.length; i++) wanted[rows[i].key] = true
             for (var r = procModel.count - 1; r >= 0; r--) {
-              if (!wanted[procModel.get(r).pid]) procModel.remove(r)
+              if (!wanted[procModel.get(r).key]) procModel.remove(r)
             }
             // Then walk the target order: move a row into place, insert a new
             // one, or update the figures of the row already there. None of
             // these rebuilds a delegate, which is what made the table blink
             // whenever a process started or stopped.
             var at = {}
-            for (var j = 0; j < procModel.count; j++) at[procModel.get(j).pid] = j
+            for (var j = 0; j < procModel.count; j++) at[procModel.get(j).key] = j
             for (var pos = 0; pos < rows.length; pos++) {
               var row = rows[pos]
-              var cur = at[row.pid]
+              var cur = at[row.key]
               if (cur === undefined) {
                 procModel.insert(pos, rowFields(row))
                 for (var k1 in at) if (at[k1] >= pos) at[k1] += 1
-                at[row.pid] = pos
+                at[row.key] = pos
               } else if (cur !== pos) {
                 procModel.move(cur, pos, 1)
                 if (cur < pos) {
@@ -2886,7 +2969,7 @@ Panel {
                 } else {
                   for (var k3 in at) if (at[k3] >= pos && at[k3] < cur) at[k3] += 1
                 }
-                at[row.pid] = pos
+                at[row.key] = pos
               }
               procModel.set(pos, rowFields(row))
             }
@@ -2902,6 +2985,7 @@ Panel {
           }
 
           onSortedProcsChanged: syncProcModel()
+          onDisplayRowsChanged: syncProcModel()
           Component.onCompleted: syncProcModel()
 
           function headerClicked(key) {
@@ -3008,6 +3092,26 @@ Panel {
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
           }
+          // Group toggle, borrowed from Murali-lns/omarchy-task-manager:
+          // same-name processes collapse into one expandable row.
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Button {
+              text: procColumn.grouped
+                ? strings.t("proc.grouped") : strings.t("proc.group")
+              fontSize: Style.font.caption
+              foreground: procColumn.grouped ? Commons.Color.accent : root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: {
+                keyCatcher.forceActiveFocus()
+                procColumn.grouped = !procColumn.grouped
+              }
+            }
+          }
+
           // The header: one cell per column, a click sorts by that column.
           Row {
             id: procHeaderRow
@@ -3101,6 +3205,9 @@ Panel {
 
               delegate: Row {
               id: procRow
+              required property string key
+              required property bool isGroup
+              required property int count
               required property int pid
               required property string name
               required property real cpu
@@ -3116,21 +3223,34 @@ Panel {
                   width: procColumn.nameWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(root.foreground, 0.05)
+                  color: procRow.isGroup
+                    ? Commons.Util.alpha(root.foreground, 0.10)
+                    : Commons.Util.alpha(root.foreground, 0.05)
                   border.width: 1
                   border.color: Commons.Util.alpha(root.foreground, 0.12)
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: procRow.isGroup ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: if (procRow.isGroup) procColumn.toggleGroup(procRow.name)
+                  }
 
                   Text {
                     anchors.fill: parent
                     anchors.leftMargin: Style.space(4)
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
-                    text: procRow.name
+                    text: (procRow.isGroup
+                      ? (procColumn.expanded[procRow.name] ? "▼ " : "▸ ")
+                      : (procColumn.grouped ? "　└ " : ""))
+                      + procRow.name
+                      + (procRow.isGroup ? "（" + procRow.count + "）" : "")
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
+                    font.bold: procRow.isGroup
                   }
                 }
 
@@ -3278,6 +3398,8 @@ Panel {
 
                 // The kill action is a real button, not a cell: the helper
                 // refuses PID 1, kernel threads and other users' processes.
+                // A grouped row ends every process in the group, queued so
+                // the single helper runs them one after another.
                 Button {
                   width: procColumn.killWidth
                   height: procColumn.rowHeight
@@ -3288,7 +3410,8 @@ Panel {
                   bordered: true
                   onClicked: {
                     keyCatcher.forceActiveFocus()
-                    root.killProcess(procRow.pid)
+                    if (procRow.isGroup) procColumn.killGroup(procRow.name)
+                    else root.killProcess(procRow.pid)
                   }
                 }
               }

@@ -146,6 +146,8 @@
   "proc.empty": "No process data to show.",
   "proc.search": "Search name, PID or port…",
   "proc.noMatches": "No processes match the search.",
+  "proc.group": "Group by name",
+  "proc.grouped": "Ungroup",
   "proc.killHint": "Only your own processes (SIGTERM, then SIGKILL if needed)",
   "values.gb": "%1 GB",
   "tab.settings": "Settings",
