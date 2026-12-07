@@ -300,7 +300,10 @@ Panel {
   property bool pinned: false
   property real floatX: 120
   property real floatY: 120
-  readonly property real cardMaxHeight: floating ? Style.space(600) : panel.availableCardHeight
+  property real floatW: Style.space(704)
+  property real floatH: Style.space(660)
+  readonly property real cardMaxHeight: floating
+    ? root.floatH - Style.space(44) : panel.availableCardHeight
 
   function detachFloating() { root.floating = true }
   function embedFloating() { root.floating = false }
@@ -4443,8 +4446,8 @@ Panel {
     exclusiveZone: -1
     color: "transparent"
 
-    implicitWidth: Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560) + Style.space(24)
-    implicitHeight: Style.space(660)
+    implicitWidth: root.floatW
+    implicitHeight: root.floatH
     margins.left: root.floatX
     margins.top: root.floatY
 
@@ -4561,6 +4564,53 @@ Panel {
               cursorShape: Qt.PointingHandCursor
               onClicked: root.close()
             }
+          }
+        }
+      }
+
+      // Corner resize grip: drag to change the window size. The loader
+      // content reflows with the size, since its height cap follows floatH.
+      Rectangle {
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        width: Style.space(18)
+        height: Style.space(18)
+        color: gripHover.containsMouse
+          ? Commons.Util.alpha(root.foreground, 0.14) : "transparent"
+
+        HoverHandler { id: gripHover }
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "<X>"
+          color: Commons.Util.alpha(root.foreground, gripHover.containsMouse ? 0.8 : 0.4)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.SizeFDiagCursor
+          property real pressX: 0
+          property real pressY: 0
+          property real baseW: 0
+          property real baseH: 0
+          onPressed: function(mouse) {
+            pressX = mouse.x; pressY = mouse.y
+            baseW = root.floatW; baseH = root.floatH
+          }
+          onPositionChanged: function(mouse) {
+            if (!pressed) return
+            var scr = floatPanel.screen
+            var maxX = (scr ? scr.width : 4000) - Style.space(40)
+            var maxY = (scr ? scr.height : 4000) - Style.space(40)
+            root.floatW = Math.max(Style.space(420), Math.min(maxX, baseW + mouse.x - pressX))
+            root.floatH = Math.max(Style.space(360), Math.min(maxY, baseH + mouse.y - pressY))
+            var scrW = scr ? scr.width : 4000
+            var scrH = scr ? scr.height : 4000
+            root.floatX = Math.max(0, Math.min(scrW - root.floatW, root.floatX))
+            root.floatY = Math.max(0, Math.min(scrH - root.floatH, root.floatY))
           }
         }
       }
