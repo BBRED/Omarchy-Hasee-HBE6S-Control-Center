@@ -1,5 +1,16 @@
 # Hasee HBE6S Control Center
 
+## Structure
+
+| Path | Purpose |
+|------|---------|
+| `Panel.qml` | Bar widget, root state, the panel windows and keyboard handling |
+| `pages/` | One file per panel page (Overview, Cpu, Gpu, Memory, Disk, Network, Process, Keyboard, Power, Control, Settings, Ports) |
+| `components/` | Shared building blocks (Meter, CardBox, StatRow, ToggleRow, GroupBox, TileCard, LineChart, Mark*) |
+| `service/` | EC and helper scripts (`ec-bridge`, `sysstat`, `proc-kill`, `ec-command`, `ec-fan-rpm`, `display-mode`, `light-set`, `install-fan-reader`) |
+| `Model.js` | Shared data model and formatting helpers |
+| `i18n/` | Translations (zh-CN, en) |
+
 ## Install
 
 ```bash
@@ -191,7 +202,7 @@ The ports need root, so one small service owns them and the widget never asks
 for a privilege:
 
 ```bash
-sudo ~/.config/omarchy/plugins/Hasee-HBE6S-Control-Center/install-fan-reader
+sudo ~/.config/omarchy/plugins/Hasee-HBE6S-Control-Center/service/install-fan-reader
 ```
 
 | Path | Mode | Purpose |
