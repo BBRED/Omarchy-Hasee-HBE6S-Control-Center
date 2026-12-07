@@ -289,16 +289,23 @@ Panel {
   // The kill button runs the helper rather than sending a signal from QML: it
   // refuses PID 1, kernel threads and other users' processes, and escalates
   // SIGTERM to SIGKILL only if the process is still there.
-  function killProcess(pid) {
-    if (!pid || pid <= 1) return
-    if (killProc.running) { killQueue.push(pid); return }
-    killProc.command = ["bash", procKillPath, String(pid)]
+  // End-task queue: a grouped row ends several processes at once, and the
+  // helper busy with one target holds the rest; onExited pumps the queue.
+  property var killQueue: []
+
+  function runKill(entry) {
+    killProc.command = entry.force
+      ? ["bash", procKillPath, "--force", String(entry.pid)]
+      : ["bash", procKillPath, String(entry.pid)]
     killProc.running = true
   }
 
-  // Grouped rows end several processes at once: the ones queued while the
-  // helper is busy run from onExited, one after another.
-  property var killQueue: []
+  function killProcess(pid, force) {
+    if (!pid || pid <= 1) return
+    var entry = { pid: pid, force: force === true }
+    if (killProc.running) { killQueue.push(entry); return }
+    runKill(entry)
+  }
 
   property string displayModeOverride: ""
   function setDisplayMode(mode) {
@@ -977,11 +984,7 @@ Panel {
     id: killProc
     onExited: function(exitCode) {
       root.refreshBurst()
-      if (root.killQueue.length > 0) {
-        var next = root.killQueue.shift()
-        killProc.command = ["bash", procKillPath, String(next)]
-        killProc.running = true
-      }
+      if (root.killQueue.length > 0) root.runKill(root.killQueue.shift())
     }
   }
 
@@ -2839,12 +2842,22 @@ Panel {
             return rows
           }
 
-          // Grouped view, borrowed from Murali-lns/omarchy-task-manager:
-          // same-name processes collapse into one expandable row whose
-          // figures are the sums of the group, and the action column ends
-          // every process in the group.
+          // Grouped view and selection, modelled after
+          // Murali-lns/omarchy-task-manager: same-name processes collapse
+          // into one expandable row whose figures are the sums of the group,
+          // rows are selected by click, and the end-task actions live in a
+          // footer instead of on every row.
           property bool grouped: false
           property var expanded: ({})
+          property string selectedKey: ""
+          property string armedKey: ""
+
+          readonly property bool selectedAlive: {
+            if (selectedKey === "") return false
+            for (var i = 0; i < displayRows.length; i++)
+              if (displayRows[i].key === selectedKey) return true
+            return false
+          }
 
           readonly property var displayRows: {
             var rows = sortedProcs
@@ -2905,9 +2918,27 @@ Panel {
             expanded = next
           }
 
-          function killGroup(name) {
-            for (var i = 0; i < procs.length; i++)
-              if (procs[i].name === name) killProcess(procs[i].pid)
+          function endSelected(force) {
+            var row = null
+            for (var i = 0; i < displayRows.length; i++)
+              if (displayRows[i].key === selectedKey) { row = displayRows[i]; break }
+            if (!row) return
+            if (row.isGroup) {
+              for (var n = 0; n < procs.length; n++)
+                if (procs[n].name === row.name) killProcess(procs[n].pid, force)
+            } else {
+              killProcess(row.pid, force)
+            }
+            if (!force) armedKey = selectedKey
+          }
+
+          function selectedName() {
+            for (var i = 0; i < displayRows.length; i++)
+              if (displayRows[i].key === selectedKey)
+                return displayRows[i].isGroup
+                  ? displayRows[i].name + "（" + displayRows[i].count + "）"
+                  : displayRows[i].name + "（PID " + displayRows[i].pid + "）"
+            return ""
           }
 
           // The rows live in a ListModel and are updated in place. Replacing
@@ -2973,6 +3004,14 @@ Panel {
               }
               procModel.set(pos, rowFields(row))
             }
+            // Keep a selection that points at a live row: the first one when
+            // nothing is selected, and the top row when the selection left.
+            if (rows.length > 0) {
+              var ok = false
+              for (var w = 0; w < rows.length; w++)
+                if (rows[w].key === selectedKey) { ok = true; break }
+              if (!ok) selectedKey = rows[0].key
+            } else selectedKey = ""
             // A shorter list (processes exiting) can leave contentY past the
             // new end, which draws a blank page under a bar that no longer
             // matches; a longer one must keep a view that was at the bottom
@@ -3092,26 +3131,6 @@ Panel {
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
           }
-          // Group toggle, borrowed from Murali-lns/omarchy-task-manager:
-          // same-name processes collapse into one expandable row.
-          Row {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Button {
-              text: procColumn.grouped
-                ? strings.t("proc.grouped") : strings.t("proc.group")
-              fontSize: Style.font.caption
-              foreground: procColumn.grouped ? Commons.Color.accent : root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: {
-                keyCatcher.forceActiveFocus()
-                procColumn.grouped = !procColumn.grouped
-              }
-            }
-          }
-
           // The header: one cell per column, a click sorts by that column.
           Row {
             id: procHeaderRow
@@ -3127,8 +3146,7 @@ Panel {
                 { key: "mem", label: strings.t("proc.colMem"), width: procColumn.memWidth, align: Text.AlignRight },
                 { key: "ports", label: strings.t("proc.colPorts"), width: procColumn.portWidth, align: Text.AlignLeft },
                 { key: "down", label: strings.t("proc.colDown"), width: procColumn.downWidth, align: Text.AlignRight },
-                { key: "up", label: strings.t("proc.colUp"), width: procColumn.upWidth, align: Text.AlignRight },
-                { key: "kill", label: strings.t("proc.kill"), width: procColumn.killWidth, align: Text.AlignRight }
+                { key: "up", label: strings.t("proc.colUp"), width: procColumn.upWidth, align: Text.AlignRight }
               ]
 
                 Rectangle {
@@ -3182,12 +3200,17 @@ Panel {
             id: procArea
             width: parent.width
             visible: procModel.count > 0
+            readonly property real footerHeight: Style.space(30)
             height: Math.min(procModel.count * (procColumn.rowHeight + Style.space(2)),
-              procColumn.listMaxHeight)
+              procColumn.listMaxHeight) + footerHeight
 
             ListView {
               id: procList
-              anchors.fill: parent
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: parent.footerHeight
               anchors.rightMargin: Style.space(10)
               clip: true
               spacing: Style.space(2)
@@ -3203,7 +3226,7 @@ Panel {
                 onTapped: keyCatcher.forceActiveFocus()
               }
 
-              delegate: Row {
+              delegate: Item {
               id: procRow
               required property string key
               required property bool isGroup
@@ -3217,7 +3240,30 @@ Panel {
               required property real netUpKb
               required property real netDownKb
               width: procList.width
-              spacing: Style.space(2)
+              height: procColumn.rowHeight
+
+                // Selected-row highlight, the way the reference task
+                // manager marks the row the footer acts on.
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Style.space(4)
+                  color: procColumn.selectedKey === procRow.key
+                    ? Commons.Util.alpha(Commons.Color.accent, 0.16) : "transparent"
+                  Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+                }
+
+                // Tap, not MouseArea: a TapHandler lets the ListView keep
+                // its flick, while a click still selects the row.
+                TapHandler {
+                  onTapped: {
+                    procColumn.selectedKey = procRow.key
+                    keyCatcher.forceActiveFocus()
+                  }
+                }
+
+                Row {
+                  anchors.fill: parent
+                  spacing: Style.space(2)
 
                 Rectangle {
                   width: procColumn.nameWidth
@@ -3231,8 +3277,9 @@ Panel {
 
                   MouseArea {
                     anchors.fill: parent
+                    enabled: procRow.isGroup
                     cursorShape: procRow.isGroup ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: if (procRow.isGroup) procColumn.toggleGroup(procRow.name)
+                    onClicked: procColumn.toggleGroup(procRow.name)
                   }
 
                   Text {
@@ -3241,8 +3288,8 @@ Panel {
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
                     text: (procRow.isGroup
-                      ? (procColumn.expanded[procRow.name] ? "▼ " : "▸ ")
-                      : (procColumn.grouped ? "　└ " : ""))
+                      ? (procColumn.expanded[procRow.name] ? "▾ " : "▸ ")
+                      : (procColumn.grouped ? "    └ " : ""))
                       + procRow.name
                       + (procRow.isGroup ? "（" + procRow.count + "）" : "")
                     verticalAlignment: Text.AlignVCenter
@@ -3396,23 +3443,60 @@ Panel {
                   }
                 }
 
-                // The kill action is a real button, not a cell: the helper
-                // refuses PID 1, kernel threads and other users' processes.
-                // A grouped row ends every process in the group, queued so
-                // the single helper runs them one after another.
-                Button {
-                  width: procColumn.killWidth
-                  height: procColumn.rowHeight
-                  text: strings.t("proc.kill")
-                  fontSize: Style.font.caption
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  bordered: true
-                  onClicked: {
-                    keyCatcher.forceActiveFocus()
-                    if (procRow.isGroup) procColumn.killGroup(procRow.name)
-                    else root.killProcess(procRow.pid)
-                  }
+              }
+            }
+          }
+
+            // The end-task footer, in the style of the reference task
+            // manager: the actions live here instead of on every row.
+            // "End task" asks first (SIGTERM); "Force end" only appears once
+            // that was tried and the target is still there (SIGKILL).
+            Row {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              spacing: Style.space(6)
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - Style.space(240)
+                textFormat: Text.PlainText
+                text: procColumn.selectedKey === "" ? "" : strings.t("proc.selected")
+                  .arg(procColumn.selectedName())
+                elide: Text.ElideRight
+                color: Commons.Util.alpha(root.foreground, 0.65)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Button {
+                width: Style.space(110)
+                height: Style.space(24)
+                text: strings.t("proc.endTask")
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                enabled: procColumn.selectedKey !== ""
+                onClicked: {
+                  keyCatcher.forceActiveFocus()
+                  procColumn.endSelected(false)
+                }
+              }
+
+              Button {
+                width: Style.space(110)
+                height: Style.space(24)
+                text: strings.t("proc.forceEnd")
+                fontSize: Style.font.caption
+                foreground: root.urgent
+                fontFamily: root.fontFamily
+                bordered: true
+                visible: procColumn.armedKey === procColumn.selectedKey
+                  && procColumn.selectedAlive
+                onClicked: {
+                  keyCatcher.forceActiveFocus()
+                  procColumn.endSelected(true)
                 }
               }
             }
@@ -3425,6 +3509,7 @@ Panel {
               anchors.right: parent.right
               anchors.top: parent.top
               anchors.bottom: parent.bottom
+              anchors.bottomMargin: parent.footerHeight
               width: Style.space(6)
               // Count-based, not contentHeight-based: a model rebuild zeroes
               // contentHeight for a beat and would make the bar flicker.

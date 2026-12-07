@@ -64,6 +64,11 @@ case ${1:-} in
     (( $# == 2 )) || usage
     pid=$2
     ;;
+  --force)
+    mode=force
+    (( $# == 2 )) || usage
+    pid=$2
+    ;;
   -*)
     usage
     ;;
@@ -130,6 +135,20 @@ fi
 if [[ $owner != "$EUID" ]]; then
   echo "proc-kill: not permitted: PID $pid is owned by uid $owner, not by you (uid $EUID)" >&2
   exit 1
+fi
+
+# Force mode: SIGKILL right away, no TERM grace period.
+if [[ $mode == force ]]; then
+  if kill -KILL -- "$pid" 2>/dev/null; then
+    echo killed
+    exit 0
+  fi
+  if alive "$pid"; then
+    echo "proc-kill: cannot signal PID $pid" >&2
+    exit 1
+  fi
+  echo gone
+  exit 0
 fi
 
 if ! kill -TERM -- "$pid" 2>/dev/null; then
