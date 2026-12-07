@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -292,6 +293,17 @@ Panel {
   // End-task queue: a grouped row ends several processes at once, and the
   // helper busy with one target holds the rest; onExited pumps the queue.
   property var killQueue: []
+
+  // Floating panel state: the popup can detach into a free window that
+  // drags anywhere and pins above everything.
+  property bool floating: false
+  property bool pinned: false
+  property real floatX: 120
+  property real floatY: 120
+  readonly property real cardMaxHeight: floating ? Style.space(600) : panel.availableCardHeight
+
+  function detachFloating() { root.floating = true }
+  function embedFloating() { root.floating = false }
 
   function runKill(entry) {
     killProc.command = entry.force
@@ -1473,17 +1485,9 @@ Panel {
 
   // --------------------------------------------------------------- panel
 
-  KeyboardPanel {
-    id: panel
-    anchorItem: button
-    owner: root
-    bar: root.bar
-    open: root.opened
-    focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
-
-    content: PanelKeyCatcher {
+  Component {
+    id: panelContent
+    PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       // While the process search box holds focus its keys are text, not
@@ -1492,7 +1496,7 @@ Panel {
       // The card is capped to what the screen can show; the rest scrolls, so a
       // section at the bottom is never simply unreachable.
       readonly property real fullHeight: column.implicitHeight
-      implicitHeight: Math.min(fullHeight, Math.max(Style.space(320), panel.availableCardHeight - Style.space(24)))
+      implicitHeight: Math.min(fullHeight, Math.max(Style.space(320), root.cardMaxHeight - Style.space(24)))
 
       // j/k and the arrow keys scroll the open page. The process table scrolls
       // inside its own list; every other page scrolls the card itself.
@@ -1560,6 +1564,23 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
+
+            // Detach into a floating window: draggable, pinnable.
+            Text {
+              width: parent.width
+              horizontalAlignment: Text.AlignRight
+              textFormat: Text.PlainText
+              text: strings.t("panel.float")
+              color: Commons.Color.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.detachFloating()
+              }
+            }
 
             Text {
               textFormat: Text.PlainText
@@ -2137,7 +2158,7 @@ Panel {
                   ? numbered(root.gpu.freqCur, 0)
                     + (root.gpu.freqMax !== null ? " / " + numbered(root.gpu.freqMax, 0) : "") + " MHz"
                   : ""
-                fraction: fill(root.gpu.freqCur, root.gpu.freqMax !== null ? root.gpu.freqMax : 1)
+                fraction: fill(root.gpu ? root.gpu.freqCur : null, root.gpu && root.gpu.freqMax !== null ? root.gpu.freqMax : 1)
               }
             }
           }
@@ -3933,7 +3954,7 @@ Panel {
             Meter {
               visible: root.memory !== null && root.memory.swapTotalGb !== null && root.memory.swapTotalGb > 0
               label: strings.t("memory.swap")
-              value: strings.t("values.gbPair").arg(numbered(root.memory.swapUsedGb, 1)).arg(numbered(root.memory.swapTotalGb, 1))
+              value: root.memory !== null && root.memory.swapUsedGb !== null ? strings.t("values.gbPair").arg(numbered(root.memory.swapUsedGb, 1)).arg(numbered(root.memory.swapTotalGb, 1)) : ""
               fraction: fill(root.memory ? root.memory.swapUsedGb : null, root.memory && root.memory.swapTotalGb ? root.memory.swapTotalGb : 1)
               fillColor: heatColor(root.memory ? root.memory.swapUsage : null, 60, 85)
             }
@@ -3946,7 +3967,7 @@ Panel {
             StatRow {
               visible: root.memory !== null && root.memory.cachedGb !== null
               label: strings.t("memory.cached")
-              value: strings.t("values.gb").arg(numbered(root.memory.cachedGb, 1))
+              value: root.memory !== null && root.memory.cachedGb !== null ? strings.t("values.gb").arg(numbered(root.memory.cachedGb, 1)) : ""
             }
           }
         }
@@ -4394,6 +4415,164 @@ Panel {
           NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
         }
         Behavior on color { ColorAnimation { duration: Style.duration(200) } }
+      }
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened && !root.floating
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+    content: panelContent
+  }
+
+  // Floating panel: the same content in a free window that drags anywhere
+  // and can pin above everything, so the readouts stay on screen while
+  // working in other applications.
+  PanelWindow {
+    id: floatPanel
+    visible: root.floating && root.opened
+    anchors { top: false; bottom: false; left: false; right: false }
+    WlrLayershell.layer: root.pinned ? WlrLayer.Overlay : WlrLayer.Top
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+    exclusiveZone: -1
+    color: "transparent"
+
+    implicitWidth: Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560) + Style.space(24)
+    implicitHeight: Style.space(660)
+    margins.left: root.floatX
+    margins.top: root.floatY
+
+    onVisibleChanged: {
+      if (!visible) return
+      var scr = floatPanel.screen
+      if (!scr) return
+      if (root.floatX <= 0 && root.floatY <= 0) {
+        root.floatX = Math.max(0, (scr.width - floatPanel.implicitWidth) / 2)
+        root.floatY = 80
+      }
+      root.floatX = Math.max(0, Math.min(scr.width - floatPanel.implicitWidth, root.floatX))
+      root.floatY = Math.max(0, Math.min(scr.height - floatPanel.implicitHeight, root.floatY))
+    }
+
+    Rectangle {
+      id: floatCard
+      anchors.fill: parent
+      radius: Style.space(10)
+      color: Commons.Color.popups.background
+      border.width: 1
+      border.color: Commons.Color.popups.border
+      clip: true
+
+      // Drag handle: grab the strip and the window follows the pointer.
+      Rectangle {
+        id: dragStrip
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Style.space(24)
+        color: Commons.Util.alpha(root.foreground, 0.07)
+
+        Text {
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: strings.t("panel.title")
+          color: Commons.Util.alpha(root.foreground, 0.6)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+          width: parent.width - Style.space(180)
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.SizeAllCursor
+          property real pressX: 0
+          property real pressY: 0
+          property real baseX: 0
+          property real baseY: 0
+          onPressed: function(mouse) {
+            pressX = mouse.x; pressY = mouse.y
+            baseX = root.floatX; baseY = root.floatY
+          }
+          onPositionChanged: function(mouse) {
+            if (!pressed) return
+            var scr = floatPanel.screen
+            var maxX = scr ? scr.width : 4000
+            var maxY = scr ? scr.height : 4000
+            root.floatX = Math.max(0, Math.min(maxX - floatPanel.implicitWidth, baseX + mouse.x - pressX))
+            root.floatY = Math.max(0, Math.min(maxY - floatPanel.implicitHeight, baseY + mouse.y - pressY))
+          }
+        }
+
+        Row {
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(6)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(12)
+
+          Text {
+            textFormat: Text.PlainText
+            text: root.pinned ? strings.t("panel.unpin") : strings.t("panel.pin")
+            color: root.pinned ? Commons.Color.accent : Commons.Util.alpha(root.foreground, 0.75)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            anchors.verticalCenter: parent.verticalCenter
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.pinned = !root.pinned
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("panel.embed")
+            color: Commons.Util.alpha(root.foreground, 0.75)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            anchors.verticalCenter: parent.verticalCenter
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.embedFloating()
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: "X"
+            color: Commons.Util.alpha(root.foreground, 0.75)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            anchors.verticalCenter: parent.verticalCenter
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.close()
+            }
+          }
+        }
+      }
+
+      Loader {
+        anchors.top: dragStrip.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Style.space(6)
+        sourceComponent: panelContent
+        focus: true
       }
     }
   }
