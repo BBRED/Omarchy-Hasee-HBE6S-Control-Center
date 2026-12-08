@@ -10,9 +10,18 @@ import "../PanelStub.js" as PanelStub
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // Page-level bindings evaluated by the Column itself: they re-run when pp
+  // switches from the creation-time stub to the real panel.
+  readonly property bool netFallbackVisible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
+  readonly property string netFallbackValue: pp.rateKb(pp.net ? pp.net.rxKb : null) + " / "
+    + pp.rateKb(pp.net ? pp.net.txKb : null)
+  property bool ready: false
+  Component.onCompleted: pageRoot.ready = true
           width: parent.width
           spacing: Style.space(8)
           visible: pp.tab === 0
+
 
           PanelSeparator { foreground: pp.foreground }
 
@@ -28,9 +37,10 @@ import "../PanelStub.js" as PanelStub
             spacing: Style.space(8)
 
             CardBox {
+                id: cpuCard
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pp.cpu !== null && pp.cpu.usage !== null
+              visible: pageRoot.ready && pp.cpu !== null
 
               Meter {
                   panel: panel
@@ -42,9 +52,10 @@ import "../PanelStub.js" as PanelStub
             }
 
             CardBox {
+                id: gpuCard
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pp.gpu !== null
+              visible: pageRoot.ready && pp.gpu !== null
 
               Meter {
                   panel: panel
@@ -91,7 +102,7 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pp.memory !== null && pp.memory.usage !== null
+            visible: pageRoot.ready && pp.memory !== null
 
             Meter {
                 panel: panel
@@ -196,10 +207,9 @@ import "../PanelStub.js" as PanelStub
 
           StatRow {
               panel: panel
-            visible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
+            visible: pageRoot.netFallbackVisible
             label: strings.t("net.down") + " / " + strings.t("net.up")
-            value: pp.rateKb(pp.net ? pp.net.rxKb : null) + " / "
-              + pp.rateKb(pp.net ? pp.net.txKb : null)
+            value: pageRoot.netFallbackValue
           }
 
           // The whole-machine draw closes the overview.
