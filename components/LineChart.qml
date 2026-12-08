@@ -2,9 +2,11 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../PanelStub.js" as PanelStub
 
   Canvas {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
     property var series: []
     property var colours: []
     property real floor: 1
@@ -28,7 +30,7 @@ import qs.Ui
           if (typeof values[i] === "number" && values[i] > peak) peak = values[i]
       }
       // baseline
-      ctx.strokeStyle = Commons.Util.alpha(panel.foreground, 0.12)
+      ctx.strokeStyle = Commons.Util.alpha(pp.foreground, 0.12)
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(0, height - 1)
@@ -38,7 +40,7 @@ import qs.Ui
       for (var k = 0; k < series.length; k++) {
         var points = series[k] || []
         if (points.length < 2) continue
-        ctx.strokeStyle = colours[k] ? colours[k] : panel.foreground
+        ctx.strokeStyle = colours[k] ? colours[k] : pp.foreground
         ctx.beginPath()
         for (var j = 0; j < points.length; j++) {
           var x = width * j / (points.length - 1)

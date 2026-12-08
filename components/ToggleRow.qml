@@ -2,16 +2,18 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../PanelStub.js" as PanelStub
 
   Row {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
     id: toggleRow
     property string label: ""
     // The label's colour, for a row whose state is worth colouring. The flag
     // says whether to use it: a colour can never be compared with a string
     // to mean "unset".
     property bool colouredLabel: false
-    property color labelColour: Commons.Util.alpha(panel.foreground, 0.75)
+    property color labelColour: Commons.Util.alpha(pp.foreground, 0.75)
     // The bar glyph this switch governs, so the page reads like the bar.
     property string glyph: ""
     property bool value: false
@@ -39,8 +41,8 @@ import qs.Ui
         visible: toggleRow.glyph !== ""
         textFormat: Text.PlainText
         text: toggleRow.glyph
-        color: Commons.Util.alpha(panel.foreground, 0.55)
-        font.family: panel.fontFamily
+        color: Commons.Util.alpha(pp.foreground, 0.55)
+        font.family: pp.fontFamily
         font.pixelSize: Style.font.bodySmall
         anchors.verticalCenter: parent.verticalCenter
       }
@@ -50,8 +52,8 @@ import qs.Ui
         textFormat: Text.PlainText
         text: toggleRow.label
         color: toggleRow.colouredLabel
-          ? toggleRow.labelColour : Commons.Util.alpha(panel.foreground, 0.75)
-        font.family: panel.fontFamily
+          ? toggleRow.labelColour : Commons.Util.alpha(pp.foreground, 0.75)
+        font.family: pp.fontFamily
         font.pixelSize: Style.font.bodySmall
         anchors.verticalCenter: parent.verticalCenter
       }
@@ -66,17 +68,17 @@ import qs.Ui
         // label by hand to sit on the same line as the text.
         y: Math.round((toggleLabelGroup.height - height) / 2)
         color: helpHover.containsMouse
-          ? Commons.Util.alpha(panel.foreground, 0.30)
-          : Commons.Util.alpha(panel.foreground, 0.14)
+          ? Commons.Util.alpha(pp.foreground, 0.30)
+          : Commons.Util.alpha(pp.foreground, 0.14)
         border.width: 1
-        border.color: Commons.Util.alpha(panel.foreground, 0.18)
+        border.color: Commons.Util.alpha(pp.foreground, 0.18)
 
         Text {
           anchors.centerIn: parent
           textFormat: Text.PlainText
           text: "?"
-          color: Commons.Util.alpha(panel.foreground, 0.7)
-          font.family: panel.fontFamily
+          color: Commons.Util.alpha(pp.foreground, 0.7)
+          font.family: pp.fontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
         }
@@ -116,8 +118,8 @@ import qs.Ui
         ? (toggleRow.onText !== "" ? toggleRow.onText : strings.t("cc.on"))
         : (toggleRow.offText !== "" ? toggleRow.offText : strings.t("cc.off"))
       fontSize: Style.font.bodySmall
-      foreground: panel.foreground
-      fontFamily: panel.fontFamily
+      foreground: pp.foreground
+      fontFamily: pp.fontFamily
       bordered: true
       active: toggleRow.value
       onClicked: toggleRow.toggled()

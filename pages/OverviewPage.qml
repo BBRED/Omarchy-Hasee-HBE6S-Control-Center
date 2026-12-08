@@ -3,21 +3,23 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   id: pageRoot
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 0
+          visible: pp.tab === 0
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("tab.overview")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           // The processor and the GPU share one row, each in its own card.
@@ -28,28 +30,28 @@ import "../components"
             CardBox {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: panel.cpu !== null && panel.cpu.usage !== null
+              visible: pp.cpu !== null && pp.cpu.usage !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.cpu")
-                value: panel.cpu && panel.cpu.usage !== null ? panel.percent(panel.cpu.usage) : ""
-                split: panel.cpu && panel.cpu.temp !== null ? panel.degree(panel.cpu.temp) : ""
-                fraction: fill(panel.cpu ? panel.cpu.usage : null, 100)
+                value: pp.cpu && pp.cpu.usage !== null ? pp.percent(pp.cpu.usage) : ""
+                split: pp.cpu && pp.cpu.temp !== null ? pp.degree(pp.cpu.temp) : ""
+                fraction: fill(pp.cpu ? pp.cpu.usage : null, 100)
               }
             }
 
             CardBox {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: panel.gpu !== null
+              visible: pp.gpu !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.gpu")
-                value: panel.gpu && panel.gpu.usage !== null ? panel.percent(panel.gpu.usage) : ""
-                split: panel.gpu && panel.gpu.temp !== null ? panel.degree(panel.gpu.temp) : ""
-                fraction: fill(panel.gpu ? panel.gpu.usage : null, 100)
+                value: pp.gpu && pp.gpu.usage !== null ? pp.percent(pp.gpu.usage) : ""
+                split: pp.gpu && pp.gpu.temp !== null ? pp.degree(pp.gpu.temp) : ""
+                fraction: fill(pp.gpu ? pp.gpu.usage : null, 100)
               }
             }
           }
@@ -59,51 +61,51 @@ import "../components"
           Row {
             width: parent.width
             spacing: Style.space(8)
-            visible: panel.fan !== null || panel.fan2 !== null
+            visible: pp.fan !== null || pp.fan2 !== null
 
             TileCard {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: panel.fan !== null
-              label: fanMeterLabel(panel.fan, false)
-                + (panel.fan ? " \u00b7 " + fanMeterMode(panel.fan) : "")
-              value: panel.fan && typeof panel.fan.rpm === "number"
-                ? numbered(panel.fan.rpm, 0) + " / " + numbered(panel.fanMaxRpm, 0) : ""
-              fraction: panel.fan && typeof panel.fan.rpm === "number"
-                ? Math.max(0, Math.min(1, panel.fan.rpm / panel.fanMaxRpm)) : 0
+              visible: pp.fan !== null
+              label: fanMeterLabel(pp.fan, false)
+                + (pp.fan ? " \u00b7 " + fanMeterMode(pp.fan) : "")
+              value: pp.fan && typeof pp.fan.rpm === "number"
+                ? numbered(pp.fan.rpm, 0) + " / " + numbered(pp.fanMaxRpm, 0) : ""
+              fraction: pp.fan && typeof pp.fan.rpm === "number"
+                ? Math.max(0, Math.min(1, pp.fan.rpm / pp.fanMaxRpm)) : 0
             }
 
             TileCard {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: panel.fan2 !== null
-              label: fanMeterLabel(panel.fan2, true)
-                + (panel.fan2 ? " \u00b7 " + fanMeterMode(panel.fan2) : "")
-              value: panel.fan2 && typeof panel.fan2.rpm === "number"
-                ? numbered(panel.fan2.rpm, 0) + " / " + numbered(panel.fanMaxRpm, 0) : ""
-              fraction: panel.fan2 && typeof panel.fan2.rpm === "number"
-                ? Math.max(0, Math.min(1, panel.fan2.rpm / panel.fanMaxRpm)) : 0
+              visible: pp.fan2 !== null
+              label: fanMeterLabel(pp.fan2, true)
+                + (pp.fan2 ? " \u00b7 " + fanMeterMode(pp.fan2) : "")
+              value: pp.fan2 && typeof pp.fan2.rpm === "number"
+                ? numbered(pp.fan2.rpm, 0) + " / " + numbered(pp.fanMaxRpm, 0) : ""
+              fraction: pp.fan2 && typeof pp.fan2.rpm === "number"
+                ? Math.max(0, Math.min(1, pp.fan2.rpm / pp.fanMaxRpm)) : 0
             }
           }
 
           CardBox {
               panel: panel
             width: parent.width
-            visible: panel.memory !== null && panel.memory.usage !== null
+            visible: pp.memory !== null && pp.memory.usage !== null
 
             Meter {
                 panel: panel
               label: strings.t("panel.memory")
-              value: panel.memory && panel.memory.usage !== null ? panel.percent(panel.memory.usage) : ""
+              value: pp.memory && pp.memory.usage !== null ? pp.percent(pp.memory.usage) : ""
               split: memoryText()
-              fraction: fill(panel.memory ? panel.memory.usage : null, 100)
+              fraction: fill(pp.memory ? pp.memory.usage : null, 100)
             }
           }
 
           // Every physical drive by name and size, with that drive's own
           // read / write rate. The filesystem usage lives on the disk page.
           Repeater {
-            model: panel.disk && panel.disk.drives ? panel.disk.drives : []
+            model: pp.disk && pp.disk.drives ? pp.disk.drives : []
 
             CardBox {
                 panel: panel
@@ -111,9 +113,9 @@ import "../components"
               required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
-              readonly property var ioHistory: panel.driveIoHistory[driveBlock.modelData.name] || []
+              readonly property var ioHistory: pp.driveIoHistory[driveBlock.modelData.name] || []
 
-              readonly property var mount: panel.mountForDrive(modelData.name)
+              readonly property var mount: pp.mountForDrive(modelData.name)
 
               // The usage meter, memory-style: used / total opposite the drive
               // name, the bar beneath it.
@@ -123,10 +125,10 @@ import "../components"
                 label: driveBlock.modelData.name
                   + (driveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(driveBlock.modelData.sizeGb, 0)) : "")
                   + (driveBlock.modelData.tempC !== null && driveBlock.modelData.tempC !== undefined
-                    ? " \u00b7 " + panel.celsius(driveBlock.modelData.tempC) : "")
+                    ? " \u00b7 " + pp.celsius(driveBlock.modelData.tempC) : "")
                 value: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
                   ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
-                    + (driveBlock.mount.usage !== null ? " \u00b7 " + panel.percent(driveBlock.mount.usage) : "")
+                    + (driveBlock.mount.usage !== null ? " \u00b7 " + pp.percent(driveBlock.mount.usage) : "")
                   : "\u2014"
                 fraction: driveBlock.mount && typeof driveBlock.mount.usage === "number"
                   ? driveBlock.mount.usage / 100 : 0
@@ -138,8 +140,8 @@ import "../components"
                   panel: panel
                 width: parent.width
                 valueParts: ratePairParts(driveBlock.modelData.readMb, driveBlock.modelData.writeMb,
-                  function(v) { return panel.rateMbAuto(v) },
-                  function(v) { return panel.rateMbAuto(v) })
+                  function(v) { return pp.rateMbAuto(v) },
+                  function(v) { return pp.rateMbAuto(v) })
               }
 
               // Read (green) and write (amber) over the last samples.
@@ -151,14 +153,14 @@ import "../components"
                   ? [driveBlock.ioHistory.map(function(sample) { return sample[0] }),
                      driveBlock.ioHistory.map(function(sample) { return sample[1] })]
                   : []
-                colours: [panel.readColour, panel.writeColour]
+                colours: [pp.readColour, pp.writeColour]
                 floor: 1
               }
             }
           }
 
           Repeater {
-            model: panel.net && panel.net.interfaces ? panel.net.interfaces : []
+            model: pp.net && pp.net.interfaces ? pp.net.interfaces : []
 
             CardBox {
                 panel: panel
@@ -166,15 +168,15 @@ import "../components"
               required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
-              readonly property var netHistory: panel.netRateHistory[netBlock.modelData.name] || []
+              readonly property var netHistory: pp.netRateHistory[netBlock.modelData.name] || []
 
               StatRow {
                   panel: panel
                 width: parent.width
                 label: netBlock.modelData.name
                 valueParts: ratePairParts(netBlock.modelData.rxKb, netBlock.modelData.txKb,
-                  function(v) { return panel.rateKb(v) },
-                  function(v) { return panel.rateKb(v) })
+                  function(v) { return pp.rateKb(v) },
+                  function(v) { return pp.rateKb(v) })
               }
 
               // Download (green) and upload (amber) over the last samples.
@@ -186,7 +188,7 @@ import "../components"
                   ? [netBlock.netHistory.map(function(sample) { return sample[0] }),
                      netBlock.netHistory.map(function(sample) { return sample[1] })]
                   : []
-                colours: [panel.readColour, panel.writeColour]
+                colours: [pp.readColour, pp.writeColour]
                 floor: 10
               }
             }
@@ -194,10 +196,10 @@ import "../components"
 
           StatRow {
               panel: panel
-            visible: !panel.net || !panel.net.interfaces || panel.net.interfaces.length === 0
+            visible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
             label: strings.t("net.down") + " / " + strings.t("net.up")
-            value: panel.rateKb(panel.net ? panel.net.rxKb : null) + " / "
-              + panel.rateKb(panel.net ? panel.net.txKb : null)
+            value: pp.rateKb(pp.net ? pp.net.rxKb : null) + " / "
+              + pp.rateKb(pp.net ? pp.net.txKb : null)
           }
 
           // The whole-machine draw closes the overview.

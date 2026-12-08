@@ -3,21 +3,23 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
   id: settingsColumn
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 10
+          visible: pp.tab === 10
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("tab.settings")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           GroupBox {
@@ -27,8 +29,8 @@ import "../components"
             Text {
               textFormat: Text.PlainText
               text: strings.t("settings.refresh")
-              color: Commons.Util.alpha(panel.foreground, 0.6)
-              font.family: panel.fontFamily
+              color: Commons.Util.alpha(pp.foreground, 0.6)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -48,11 +50,11 @@ import "../components"
                   height: Style.spacing.controlHeight
                   text: strings.t("settings.seconds").arg(modelData)
                   fontSize: Style.font.caption
-                  foreground: panel.foreground
-                  fontFamily: panel.fontFamily
+                  foreground: pp.foreground
+                  fontFamily: pp.fontFamily
                   bordered: true
-                  active: panel.pollSeconds === modelData
-                  onClicked: panel.saveSetting("refreshIntervalSec", modelData)
+                  active: pp.pollSeconds === modelData
+                  onClicked: pp.saveSetting("refreshIntervalSec", modelData)
                 }
               }
             }
@@ -66,8 +68,8 @@ import "../components"
               width: parent.width
               textFormat: Text.PlainText
               text: strings.t("settings.bar")
-              color: Commons.Util.alpha(panel.foreground, 0.6)
-              font.family: panel.fontFamily
+              color: Commons.Util.alpha(pp.foreground, 0.6)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -75,56 +77,56 @@ import "../components"
                 panel: panel
               glyph: "\uf2db"
               label: strings.t("settings.cpu")
-              value: panel.barCpu
-              onToggled: panel.saveSetting("barShowCpu", !panel.barCpu)
+              value: pp.barCpu
+              onToggled: pp.saveSetting("barShowCpu", !pp.barCpu)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf108"
               label: strings.t("settings.gpu")
-              value: panel.barGpu
-              onToggled: panel.saveSetting("barShowGpu", !panel.barGpu)
+              value: pp.barGpu
+              onToggled: pp.saveSetting("barShowGpu", !pp.barGpu)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf2c9"
               label: strings.t("settings.cpuTemp")
-              value: panel.barCpuTemp
-              onToggled: panel.saveSetting("barShowCpuTemp", !panel.barCpuTemp)
+              value: pp.barCpuTemp
+              onToggled: pp.saveSetting("barShowCpuTemp", !pp.barCpuTemp)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf2c7"
               label: strings.t("settings.gpuTemp")
-              value: panel.barGpuTemp
-              onToggled: panel.saveSetting("barShowGpuTemp", !panel.barGpuTemp)
+              value: pp.barGpuTemp
+              onToggled: pp.saveSetting("barShowGpuTemp", !pp.barGpuTemp)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uDB80\uDE10"
               label: strings.t("settings.fan")
-              value: panel.barFan
-              onToggled: panel.saveSetting("barShowFan", !panel.barFan)
+              value: pp.barFan
+              onToggled: pp.saveSetting("barShowFan", !pp.barFan)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uDB80\uDF5B"
               label: strings.t("settings.memory")
-              value: panel.barMemory
-              onToggled: panel.saveSetting("barShowMemory", !panel.barMemory)
+              value: pp.barMemory
+              onToggled: pp.saveSetting("barShowMemory", !pp.barMemory)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf0ac"
               label: strings.t("settings.network")
-              value: panel.barNetwork
-              onToggled: panel.saveSetting("barShowNetwork", !panel.barNetwork)
+              value: pp.barNetwork
+              onToggled: pp.saveSetting("barShowNetwork", !pp.barNetwork)
             }
           }
 
@@ -135,8 +137,8 @@ import "../components"
             Text {
               textFormat: Text.PlainText
               text: strings.t("settings.fanHelper")
-              color: Commons.Util.alpha(panel.foreground, 0.6)
-              font.family: panel.fontFamily
+              color: Commons.Util.alpha(pp.foreground, 0.6)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -147,25 +149,25 @@ import "../components"
               Button {
                 width: parent.width
                 height: Style.spacing.controlHeight
-                visible: panel.fan === null && panel.ecFan
+                visible: pp.fan === null && pp.ecFan
                 text: strings.t("fan.install")
                 fontSize: Style.font.bodySmall
-                foreground: panel.foreground
-                fontFamily: panel.fontFamily
+                foreground: pp.foreground
+                fontFamily: pp.fontFamily
                 bordered: true
-                onClicked: panel.manageFanReader(false)
+                onClicked: pp.manageFanReader(false)
               }
 
               Button {
                 width: parent.width
                 height: Style.spacing.controlHeight
-                visible: panel.ecReader
+                visible: pp.ecReader
                 text: strings.t("fan.uninstall")
                 fontSize: Style.font.bodySmall
-                foreground: panel.foreground
-                fontFamily: panel.fontFamily
+                foreground: pp.foreground
+                fontFamily: pp.fontFamily
                 bordered: true
-                onClicked: panel.manageFanReader(true)
+                onClicked: pp.manageFanReader(true)
               }
             }
           }
@@ -174,8 +176,8 @@ import "../components"
             width: parent.width
             textFormat: Text.PlainText
             text: strings.t("settings.hint")
-            color: Commons.Util.alpha(panel.foreground, 0.55)
-            font.family: panel.fontFamily
+            color: Commons.Util.alpha(pp.foreground, 0.55)
+            font.family: pp.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
           }

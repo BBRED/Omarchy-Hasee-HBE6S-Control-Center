@@ -2,15 +2,17 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../PanelStub.js" as PanelStub
 
   Item {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
     id: meter
     property string label: ""
     property string value: ""
     property string split: ""
     property real fraction: 0
-    property color fillColor: panel.foreground
+    property color fillColor: pp.foreground
 
     width: parent ? parent.width : 0
     implicitHeight: meterLabel.implicitHeight + Style.space(5) + Style.space(5)
@@ -19,8 +21,8 @@ import qs.Ui
       id: meterLabel
       textFormat: Text.PlainText
       text: meter.label
-      color: Commons.Util.alpha(panel.foreground, 0.6)
-      font.family: panel.fontFamily
+      color: Commons.Util.alpha(pp.foreground, 0.6)
+      font.family: pp.fontFamily
       font.pixelSize: Style.font.bodySmall
     }
 
@@ -33,8 +35,8 @@ import qs.Ui
         textFormat: Text.PlainText
         visible: meter.split !== ""
         text: meter.split
-        color: Commons.Util.alpha(panel.foreground, 0.6)
-        font.family: panel.fontFamily
+        color: Commons.Util.alpha(pp.foreground, 0.6)
+        font.family: pp.fontFamily
         font.pixelSize: Style.font.bodySmall
       }
 
@@ -42,7 +44,7 @@ import qs.Ui
         textFormat: Text.PlainText
         text: meter.value
         color: meter.fillColor
-        font.family: panel.fontFamily
+        font.family: pp.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.bold: true
 
@@ -57,7 +59,7 @@ import qs.Ui
       y: meterLabel.implicitHeight + Style.space(5)
       height: Style.space(5)
       radius: height / 2
-      color: Commons.Util.alpha(panel.foreground, 0.12)
+      color: Commons.Util.alpha(pp.foreground, 0.12)
 
       Rectangle {
         anchors.left: parent.left

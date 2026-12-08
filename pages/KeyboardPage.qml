@@ -3,21 +3,23 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   id: pageRoot
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 7 && panel.ec !== null
+          visible: pp.tab === 7 && pp.ec !== null
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("light.title")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           GroupBox {
@@ -28,20 +30,20 @@ import "../components"
               id: zoneRow
               width: parent.width
               spacing: Style.space(6)
-              visible: panel.lightZones.length > 0
+              visible: pp.lightZones.length > 0
 
               Repeater {
-                model: panel.lightZones
+                model: pp.lightZones
                 Button {
                   required property var modelData
                   height: Style.spacing.controlHeight
                   text: modelData.zone === 0 ? strings.t("light.zone0")
                     : modelData.zone === 1 ? strings.t("light.zone1") : strings.t("light.zone2")
                   fontSize: Style.font.caption
-                  foreground: panel.foreground
-                  fontFamily: panel.fontFamily
+                  foreground: pp.foreground
+                  fontFamily: pp.fontFamily
                   width: (zoneRow.width - zoneRow.spacing * 2) / 3
-                  active: panel.lightZone === modelData.zone
+                  active: pp.lightZone === modelData.zone
                   onClicked: panel.lightZone = modelData.zone
                 }
               }
@@ -51,7 +53,7 @@ import "../components"
               id: effectRow
               width: parent.width
               spacing: Style.space(3)
-              visible: panel.lightZones.length > 0
+              visible: pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 7) / 8
 
@@ -61,17 +63,17 @@ import "../components"
                   required property var modelData
                   width: effectRow.cellWidth
                   height: Style.spacing.controlHeight
-                  text: panel.effectLabel(modelData)
+                  text: pp.effectLabel(modelData)
                   fontSize: Style.font.caption
-                  foreground: panel.foreground
-                  fontFamily: panel.fontFamily
+                  foreground: pp.foreground
+                  fontFamily: pp.fontFamily
                   bordered: true
-                  active: panel.lightCurrent !== null && panel.lightCurrent.effect === modelData
-                  onClicked: panel.setLight(modelData,
-                    panel.lightCurrent ? panel.lightCurrent.brightness : 128,
-                    panel.lightCurrent ? panel.lightCurrent.r : 255,
-                    panel.lightCurrent ? panel.lightCurrent.g : 186,
-                    panel.lightCurrent ? panel.lightCurrent.b : 0)
+                  active: pp.lightCurrent !== null && pp.lightCurrent.effect === modelData
+                  onClicked: pp.setLight(modelData,
+                    pp.lightCurrent ? pp.lightCurrent.brightness : 128,
+                    pp.lightCurrent ? pp.lightCurrent.r : 255,
+                    pp.lightCurrent ? pp.lightCurrent.g : 186,
+                    pp.lightCurrent ? pp.lightCurrent.b : 0)
                 }
               }
             }
@@ -80,7 +82,7 @@ import "../components"
               id: brightnessRow
               width: parent.width
               spacing: Style.space(6)
-              visible: panel.lightZones.length > 0
+              visible: pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 2) / 3
 
@@ -93,14 +95,14 @@ import "../components"
                   text: modelData === 64 ? strings.t("light.dim")
                     : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
                   fontSize: Style.font.caption
-                  foreground: panel.foreground
-                  fontFamily: panel.fontFamily
+                  foreground: pp.foreground
+                  fontFamily: pp.fontFamily
                   bordered: true
-                  active: panel.lightCurrent !== null && panel.lightCurrent.brightness === modelData
-                  onClicked: panel.setLight(panel.lightCurrent ? panel.lightCurrent.effect : 0, modelData,
-                    panel.lightCurrent ? panel.lightCurrent.r : 255,
-                    panel.lightCurrent ? panel.lightCurrent.g : 186,
-                    panel.lightCurrent ? panel.lightCurrent.b : 0)
+                  active: pp.lightCurrent !== null && pp.lightCurrent.brightness === modelData
+                  onClicked: pp.setLight(pp.lightCurrent ? pp.lightCurrent.effect : 0, modelData,
+                    pp.lightCurrent ? pp.lightCurrent.r : 255,
+                    pp.lightCurrent ? pp.lightCurrent.g : 186,
+                    pp.lightCurrent ? pp.lightCurrent.b : 0)
                 }
               }
             }
@@ -109,7 +111,7 @@ import "../components"
               id: colourRow
               width: parent.width
               spacing: Style.space(4)
-              visible: panel.lightZones.length > 0
+              visible: pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 5) / 6
 
@@ -130,17 +132,17 @@ import "../components"
                   // the old black selection ring fought the colour. Selection
                   // is now a 3 px ring in the theme foreground, and hover
                   // only thins the outline, so the colour never changes.
-                  readonly property bool chosen: panel.lightCurrent !== null
-                    && panel.lightCurrent.r === modelData.r
-                    && panel.lightCurrent.g === modelData.g
-                    && panel.lightCurrent.b === modelData.b
+                  readonly property bool chosen: pp.lightCurrent !== null
+                    && pp.lightCurrent.r === modelData.r
+                    && pp.lightCurrent.g === modelData.g
+                    && pp.lightCurrent.b === modelData.b
                   width: colourRow.cellWidth
                   height: Style.spacing.controlHeight
                   radius: Style.cornerRadius
                   color: Qt.rgba(modelData.r / 255, modelData.g / 255,
                                  modelData.b / 255, 1)
                   border.width: chosen ? 3 : (hover.containsMouse ? 2 : 0)
-                  border.color: panel.foreground
+                  border.color: pp.foreground
                   Behavior on border.width {
                     NumberAnimation { duration: Style.duration(120) }
                   }
@@ -150,9 +152,9 @@ import "../components"
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: panel.setLight(
-                      panel.lightCurrent ? panel.lightCurrent.effect : 0,
-                      panel.lightCurrent ? panel.lightCurrent.brightness : 128,
+                    onClicked: pp.setLight(
+                      pp.lightCurrent ? pp.lightCurrent.effect : 0,
+                      pp.lightCurrent ? pp.lightCurrent.brightness : 128,
                       colourButton.modelData.r, colourButton.modelData.g,
                       colourButton.modelData.b)
                   }
@@ -163,24 +165,24 @@ import "../components"
             Button {
               width: parent.width
               height: Style.spacing.controlHeight
-              text: panel.lightCurrent && panel.lightCurrent.brightness > 0
+              text: pp.lightCurrent && pp.lightCurrent.brightness > 0
                 ? strings.t("light.off") : strings.t("light.on")
               fontSize: Style.font.caption
-              foreground: panel.foreground
-              fontFamily: panel.fontFamily
+              foreground: pp.foreground
+              fontFamily: pp.fontFamily
               bordered: true
-              onClicked: panel.toggleLight()
+              onClicked: pp.toggleLight()
             }
 
             ToggleRow {
                 panel: panel
               label: strings.t("light.kbdled")
-              value: panel.kbdledState === 1
+              value: pp.kbdledState === 1
               helpText: strings.t("light.kbdledHint")
               onToggled: {
-                var turningOn = panel.kbdledState !== 1
+                var turningOn = pp.kbdledState !== 1
                 panel.kbdledOverride = turningOn ? 1 : 0
-                panel.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
+                pp.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
               }
             }
 
@@ -190,11 +192,11 @@ import "../components"
               label: "键"
               onText: strings.t("light.winlockOn")
               offText: strings.t("light.winlockOff")
-              value: panel.winlockState === 1
+              value: pp.winlockState === 1
               onToggled: {
-                var turningOn = panel.winlockState !== 1
+                var turningOn = pp.winlockState !== 1
                 panel.winlockOverride = turningOn ? 1 : 0
-                panel.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
+                pp.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
               }
             }
 
@@ -202,12 +204,12 @@ import "../components"
             // bridge latches on the first error and stops writing for good.
             Text {
               width: parent.width
-              visible: !!(panel.lighting && panel.lighting.blocked)
+              visible: !!(pp.lighting && pp.lighting.blocked)
               textFormat: Text.PlainText
-              text: panel.lighting && panel.lighting.blocked
-                ? strings.t("light.blocked").arg(panel.lighting.blocked) : ""
-              color: panel.urgent
-              font.family: panel.fontFamily
+              text: pp.lighting && pp.lighting.blocked
+                ? strings.t("light.blocked").arg(pp.lighting.blocked) : ""
+              color: pp.urgent
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
             }

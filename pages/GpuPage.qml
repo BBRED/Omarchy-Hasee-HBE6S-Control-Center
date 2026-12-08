@@ -3,21 +3,23 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   id: pageRoot
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 2
+          visible: pp.tab === 2
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.gpu")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           // The four meter cards sit two to a row: usage / frequency, then
@@ -32,31 +34,31 @@ import "../components"
             CardBox {
                 panel: panel
               width: parent.width
-              visible: panel.gpu !== null && panel.gpu.usage !== null
+              visible: pp.gpu !== null && pp.gpu.usage !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.usage")
-                value: panel.gpu && panel.gpu.usage !== null ? panel.percent(panel.gpu.usage) : ""
-                fraction: fill(panel.gpu ? panel.gpu.usage : null, 100)
+                value: pp.gpu && pp.gpu.usage !== null ? pp.percent(pp.gpu.usage) : ""
+                fraction: fill(pp.gpu ? pp.gpu.usage : null, 100)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (panel.gpu !== null && panel.gpu.usage !== null ? parent.cellWidth : parent.width)
+                ? (pp.gpu !== null && pp.gpu.usage !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: panel.gpu !== null && panel.gpu.freqCur !== null
+              visible: pp.gpu !== null && pp.gpu.freqCur !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.frequency")
-                value: panel.gpu && panel.gpu.freqCur !== null
-                  ? numbered(panel.gpu.freqCur, 0)
-                    + (panel.gpu.freqMax !== null ? " / " + numbered(panel.gpu.freqMax, 0) : "") + " MHz"
+                value: pp.gpu && pp.gpu.freqCur !== null
+                  ? numbered(pp.gpu.freqCur, 0)
+                    + (pp.gpu.freqMax !== null ? " / " + numbered(pp.gpu.freqMax, 0) : "") + " MHz"
                   : ""
-                fraction: fill(panel.gpu ? panel.gpu.freqCur : null, panel.gpu && panel.gpu.freqMax !== null ? panel.gpu.freqMax : 1)
+                fraction: fill(pp.gpu ? pp.gpu.freqCur : null, pp.gpu && pp.gpu.freqMax !== null ? pp.gpu.freqMax : 1)
               }
             }
           }
@@ -70,32 +72,32 @@ import "../components"
             CardBox {
                 panel: panel
               width: visible
-                ? (panel.gpu !== null && panel.gpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pp.gpu !== null && pp.gpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: panel.gpu !== null && panel.gpu.temp !== null
+              visible: pp.gpu !== null && pp.gpu.temp !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.temperature")
-                value: panel.gpu && panel.gpu.temp !== null ? panel.celsius(panel.gpu.temp) : ""
-                fraction: fill(panel.gpu ? panel.gpu.temp : null, 100)
-                fillColor: heatColor(panel.gpu ? panel.gpu.temp : null, 80, 90)
+                value: pp.gpu && pp.gpu.temp !== null ? pp.celsius(pp.gpu.temp) : ""
+                fraction: fill(pp.gpu ? pp.gpu.temp : null, 100)
+                fillColor: heatColor(pp.gpu ? pp.gpu.temp : null, 80, 90)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (panel.gpu !== null && panel.gpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pp.gpu !== null && pp.gpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: panel.gpu !== null && panel.gpu.vramTotal !== null
+              visible: pp.gpu !== null && pp.gpu.vramTotal !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.vram")
                 value: vramText()
-                fraction: panel.gpu && panel.gpu.vramUsed !== null && panel.gpu.vramTotal
-                  ? fill(panel.gpu.vramUsed, panel.gpu.vramTotal) : 0
+                fraction: pp.gpu && pp.gpu.vramUsed !== null && pp.gpu.vramTotal
+                  ? fill(pp.gpu.vramUsed, pp.gpu.vramTotal) : 0
               }
             }
           }
@@ -109,10 +111,10 @@ import "../components"
 
             Text {
               textFormat: Text.PlainText
-              visible: panel.gpu === null || panel.gpu.name === ""
+              visible: pp.gpu === null || pp.gpu.name === ""
               text: strings.t("panel.noGpu")
-              color: Commons.Util.alpha(panel.foreground, 0.6)
-              font.family: panel.fontFamily
+              color: Commons.Util.alpha(pp.foreground, 0.6)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
               width: parent.width
@@ -120,10 +122,10 @@ import "../components"
 
             Text {
               textFormat: Text.PlainText
-              visible: panel.gpu !== null && panel.gpu.name !== ""
-              text: panel.gpu ? panel.gpu.name : ""
-              color: Commons.Util.alpha(panel.foreground, 0.75)
-              font.family: panel.fontFamily
+              visible: pp.gpu !== null && pp.gpu.name !== ""
+              text: pp.gpu ? pp.gpu.name : ""
+              color: Commons.Util.alpha(pp.foreground, 0.75)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               elide: Text.ElideRight
               width: parent.width
@@ -131,20 +133,20 @@ import "../components"
 
             StatRow {
                 panel: panel
-              visible: panel.gpu !== null && panel.gpu.power !== null
+              visible: pp.gpu !== null && pp.gpu.power !== null
               label: strings.t("panel.power")
-              value: panel.gpu && panel.gpu.power !== null ? watts(panel.gpu.power) : ""
+              value: pp.gpu && pp.gpu.power !== null ? watts(pp.gpu.power) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: panel.gpu !== null
-                && (panel.gpu.powerDefLimit !== null || panel.gpu.powerMaxLimit !== null)
+              visible: pp.gpu !== null
+                && (pp.gpu.powerDefLimit !== null || pp.gpu.powerMaxLimit !== null)
               label: strings.t("panel.powerLimits")
-              value: panel.gpu
+              value: pp.gpu
                 ? strings.t("values.powerLimits")
-                    .arg(panel.gpu.powerDefLimit !== null ? numbered(panel.gpu.powerDefLimit, 0) : "\u2014")
-                    .arg(panel.gpu.powerMaxLimit !== null ? numbered(panel.gpu.powerMaxLimit, 0) : "\u2014")
+                    .arg(pp.gpu.powerDefLimit !== null ? numbered(pp.gpu.powerDefLimit, 0) : "\u2014")
+                    .arg(pp.gpu.powerMaxLimit !== null ? numbered(pp.gpu.powerMaxLimit, 0) : "\u2014")
                 : ""
             }
           }

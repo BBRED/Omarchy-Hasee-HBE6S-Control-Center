@@ -2,21 +2,23 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../PanelStub.js" as PanelStub
 
   Rectangle {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
     id: tile
     property string label: ""
     property string value: ""
     property real fraction: 0
-    property color fillColor: panel.foreground
+    property color fillColor: pp.foreground
 
     width: parent ? parent.width : 0
     height: Math.min(width, Style.space(92))
     radius: Style.space(8)
-    color: Commons.Util.alpha(panel.foreground, 0.06)
+    color: Commons.Util.alpha(pp.foreground, 0.06)
     border.width: 1
-    border.color: Commons.Util.alpha(panel.foreground, 0.10)
+    border.color: Commons.Util.alpha(pp.foreground, 0.10)
 
     Text {
       id: tileLabel
@@ -27,8 +29,8 @@ import qs.Ui
       textFormat: Text.PlainText
       text: tile.label
       elide: Text.ElideRight
-      color: Commons.Util.alpha(panel.foreground, 0.6)
-      font.family: panel.fontFamily
+      color: Commons.Util.alpha(pp.foreground, 0.6)
+      font.family: pp.fontFamily
       font.pixelSize: Style.font.bodySmall
     }
 
@@ -44,7 +46,7 @@ import qs.Ui
       text: tile.value
       elide: Text.ElideRight
       color: tile.fillColor
-      font.family: panel.fontFamily
+      font.family: pp.fontFamily
       font.pixelSize: Style.font.bodySmall
       font.bold: true
     }
@@ -56,7 +58,7 @@ import qs.Ui
       anchors.margins: Style.space(8)
       height: Style.space(5)
       radius: height / 2
-      color: Commons.Util.alpha(panel.foreground, 0.12)
+      color: Commons.Util.alpha(pp.foreground, 0.12)
 
       Rectangle {
         anchors.left: parent.left

@@ -3,63 +3,65 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   id: pageRoot
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 3
+          visible: pp.tab === 3
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.memory")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           CardBox {
               panel: panel
             width: parent.width
-            visible: panel.memory !== null && panel.memory.usage !== null
+            visible: pp.memory !== null && pp.memory.usage !== null
 
             Meter {
                 panel: panel
-              visible: panel.memory !== null && panel.memory.usage !== null
+              visible: pp.memory !== null && pp.memory.usage !== null
               label: strings.t("panel.usage")
-              value: panel.memory && panel.memory.usage !== null ? panel.percent(panel.memory.usage) : ""
+              value: pp.memory && pp.memory.usage !== null ? pp.percent(pp.memory.usage) : ""
               split: memoryText()
-              fraction: fill(panel.memory ? panel.memory.usage : null, 100)
+              fraction: fill(pp.memory ? pp.memory.usage : null, 100)
             }
           }
 
           CardBox {
               panel: panel
             width: parent.width
-            visible: panel.memory !== null && panel.memory.swapTotalGb !== null && panel.memory.swapTotalGb > 0
+            visible: pp.memory !== null && pp.memory.swapTotalGb !== null && pp.memory.swapTotalGb > 0
 
             Meter {
                 panel: panel
-              visible: panel.memory !== null && panel.memory.swapTotalGb !== null && panel.memory.swapTotalGb > 0
+              visible: pp.memory !== null && pp.memory.swapTotalGb !== null && pp.memory.swapTotalGb > 0
               label: strings.t("memory.swap")
-              value: panel.memory !== null && panel.memory.swapUsedGb !== null ? strings.t("values.gbPair").arg(numbered(panel.memory.swapUsedGb, 1)).arg(numbered(panel.memory.swapTotalGb, 1)) : ""
-              fraction: fill(panel.memory ? panel.memory.swapUsedGb : null, panel.memory && panel.memory.swapTotalGb ? panel.memory.swapTotalGb : 1)
-              fillColor: heatColor(panel.memory ? panel.memory.swapUsage : null, 60, 85)
+              value: pp.memory !== null && pp.memory.swapUsedGb !== null ? strings.t("values.gbPair").arg(numbered(pp.memory.swapUsedGb, 1)).arg(numbered(pp.memory.swapTotalGb, 1)) : ""
+              fraction: fill(pp.memory ? pp.memory.swapUsedGb : null, pp.memory && pp.memory.swapTotalGb ? pp.memory.swapTotalGb : 1)
+              fillColor: heatColor(pp.memory ? pp.memory.swapUsage : null, 60, 85)
             }
           }
 
           CardBox {
               panel: panel
             width: parent.width
-            visible: panel.memory !== null && panel.memory.cachedGb !== null
+            visible: pp.memory !== null && pp.memory.cachedGb !== null
 
             StatRow {
                 panel: panel
-              visible: panel.memory !== null && panel.memory.cachedGb !== null
+              visible: pp.memory !== null && pp.memory.cachedGb !== null
               label: strings.t("memory.cached")
-              value: panel.memory !== null && panel.memory.cachedGb !== null ? strings.t("values.gb").arg(numbered(panel.memory.cachedGb, 1)) : ""
+              value: pp.memory !== null && pp.memory.cachedGb !== null ? strings.t("values.gb").arg(numbered(pp.memory.cachedGb, 1)) : ""
             }
           }
         }

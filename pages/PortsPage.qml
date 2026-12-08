@@ -3,26 +3,28 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "../components"
+import "../PanelStub.js" as PanelStub
 
         Column {
   id: pageRoot
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: panel.tab === 11
+          visible: pp.tab === 11
 
-          PanelSeparator { foreground: panel.foreground }
+          PanelSeparator { foreground: pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("tab.ports")
-            foreground: panel.foreground
-            fontFamily: panel.fontFamily
+            foreground: pp.foreground
+            fontFamily: pp.fontFamily
           }
 
           // One box per region of the chassis, its name above the frame.
           Repeater {
-            model: panel.portRegions
+            model: pp.portRegions
 
             Item {
               required property var modelData
@@ -30,8 +32,8 @@ import "../components"
               width: parent.width
               height: regionColumn.implicitHeight + Style.space(10)
 
-              readonly property var entries: panel.regionPorts(modelData)
-              readonly property var regionData: panel.regionRows(modelData)
+              readonly property var entries: pp.regionPorts(modelData)
+              readonly property var regionData: pp.regionRows(modelData)
 
               Column {
                 id: regionColumn
@@ -40,9 +42,9 @@ import "../components"
 
                 Text {
                   textFormat: Text.PlainText
-                  text: panel.regionName(modelData)
-                  color: Commons.Util.alpha(panel.foreground, 0.65)
-                  font.family: panel.fontFamily
+                  text: pp.regionName(modelData)
+                  color: Commons.Util.alpha(pp.foreground, 0.65)
+                  font.family: pp.fontFamily
                   font.pixelSize: Style.font.bodySmall
                 }
 
@@ -53,9 +55,9 @@ import "../components"
                   width: parent.width
                   height: rowsColumn.implicitHeight + Style.space(20)
                   radius: Style.space(8)
-                  color: Commons.Util.alpha(panel.foreground, 0.05)
+                  color: Commons.Util.alpha(pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(panel.foreground, 0.22)
+                  border.color: Commons.Util.alpha(pp.foreground, 0.22)
 
                   Column {
                     id: rowsColumn
@@ -83,8 +85,8 @@ import "../components"
                           // too. The others say what is plugged in.
                           value: modelData.devices.length > 0
                             ? ""
-                            : (panel.entryDisplayText(modelData.entry) !== ""
-                                ? "" : panel.portEntryText(modelData.entry))
+                            : (pp.entryDisplayText(modelData.entry) !== ""
+                                ? "" : pp.portEntryText(modelData.entry))
                         }
 
                         Repeater {
@@ -95,19 +97,19 @@ import "../components"
                             required property var modelData
                             width: parent.width
                             label: "\u21b3 " + modelData.name
-                            value: panel.busText(modelData)
+                            value: pp.busText(modelData)
                           }
                         }
 
                         StatRow {
                             panel: panel
                           width: parent.width
-                          visible: panel.entryDisplayText(modelData.entry) !== ""
-                            || panel.entryDisplayModel(modelData.entry) !== ""
-                          label: "\u21b3 " + (panel.entryDisplayModel(modelData.entry) !== ""
-                            ? panel.entryDisplayModel(modelData.entry)
+                          visible: pp.entryDisplayText(modelData.entry) !== ""
+                            || pp.entryDisplayModel(modelData.entry) !== ""
+                          label: "\u21b3 " + (pp.entryDisplayModel(modelData.entry) !== ""
+                            ? pp.entryDisplayModel(modelData.entry)
                             : strings.t("ports.display"))
-                          value: panel.entryDisplayText(modelData.entry)
+                          value: pp.entryDisplayText(modelData.entry)
                         }
                       }
                     }
@@ -128,8 +130,8 @@ import "../components"
                       visible: entries.length === 0
                       textFormat: Text.PlainText
                       text: strings.t("ports.regionEmpty")
-                      color: Commons.Util.alpha(panel.foreground, 0.45)
-                      font.family: panel.fontFamily
+                      color: Commons.Util.alpha(pp.foreground, 0.45)
+                      font.family: pp.fontFamily
                       font.pixelSize: Style.font.caption
                     }
                   }
@@ -142,18 +144,18 @@ import "../components"
           GroupBox {
               panel: panel
             width: parent.width
-            visible: panel.unmappedSockets.length > 0
+            visible: pp.unmappedSockets.length > 0
 
             Text {
               textFormat: Text.PlainText
               text: strings.t("ports.unmapped")
-              color: Commons.Util.alpha(panel.foreground, 0.65)
-              font.family: panel.fontFamily
+              color: Commons.Util.alpha(pp.foreground, 0.65)
+              font.family: pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
             Repeater {
-              model: panel.unmappedSockets
+              model: pp.unmappedSockets
 
               Column {
                 required property var modelData
@@ -169,14 +171,14 @@ import "../components"
                 }
 
                 Repeater {
-                  model: panel.socketDevices(modelData)
+                  model: pp.socketDevices(modelData)
 
                   StatRow {
                       panel: panel
                     required property var modelData
                     width: parent.width
                     label: "\u21b3 " + modelData.name
-                    value: panel.busText(modelData)
+                    value: pp.busText(modelData)
                   }
                 }
               }

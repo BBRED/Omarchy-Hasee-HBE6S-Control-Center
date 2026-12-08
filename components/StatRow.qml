@@ -2,9 +2,11 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../PanelStub.js" as PanelStub
 
   Row {
   property var panel
+  readonly property var pp: panel ?? PanelStub.stub()
     id: statRow
     property string label: ""
     property string value: ""
@@ -25,8 +27,8 @@ import qs.Ui
       textFormat: Text.PlainText
       text: statRow.label
       elide: Text.ElideRight
-      color: Commons.Util.alpha(panel.foreground, 0.6)
-      font.family: panel.fontFamily
+      color: Commons.Util.alpha(pp.foreground, 0.6)
+      font.family: pp.fontFamily
       font.pixelSize: Style.font.bodySmall
     }
 
@@ -58,8 +60,8 @@ import qs.Ui
           text: modelData[0]
           // modelData[1] is a colour string; an empty entry means default.
           color: modelData.length > 1 && modelData[1] !== "" && modelData[1] !== undefined
-            ? modelData[1] : panel.foreground
-          font.family: panel.fontFamily
+            ? modelData[1] : pp.foreground
+          font.family: pp.fontFamily
           font.pixelSize: Style.font.bodySmall
           font.bold: modelData.length > 2 && modelData[2] === true
         }
@@ -71,8 +73,8 @@ import qs.Ui
       visible: statRow.valueParts.length === 0
       textFormat: Text.PlainText
       text: statRow.value
-      color: panel.foreground
-      font.family: panel.fontFamily
+      color: pp.foreground
+      font.family: pp.fontFamily
       font.pixelSize: Style.font.bodySmall
     }
   }

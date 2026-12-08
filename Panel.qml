@@ -37,7 +37,7 @@ Panel {
   property int tab: 0
   property string lastPayload: ""
 
-  readonly property string scriptPath: decodePath(Qt.resolvedUrl("sysstat"))
+  readonly property string scriptPath: decodePath(Qt.resolvedUrl("service/sysstat"))
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
@@ -215,11 +215,11 @@ Panel {
   readonly property bool ecFan: !!(stats && stats.ecFan === true)
   // The sudo-granted EC reader this plugin's installer puts in place.
   readonly property bool ecReader: !!(stats && stats.ecReader === true)
-  readonly property string installerPath: decodePath(Qt.resolvedUrl("install-fan-reader"))
-  readonly property string ecCommandPath: decodePath(Qt.resolvedUrl("ec-command"))
-  readonly property string displayModePath: decodePath(Qt.resolvedUrl("display-mode"))
-  readonly property string lightSetPath: decodePath(Qt.resolvedUrl("light-set"))
-  readonly property string procKillPath: decodePath(Qt.resolvedUrl("proc-kill"))
+  readonly property string installerPath: decodePath(Qt.resolvedUrl("service/install-fan-reader"))
+  readonly property string ecCommandPath: decodePath(Qt.resolvedUrl("service/ec-command"))
+  readonly property string displayModePath: decodePath(Qt.resolvedUrl("service/display-mode"))
+  readonly property string lightSetPath: decodePath(Qt.resolvedUrl("service/light-set"))
+  readonly property string procKillPath: decodePath(Qt.resolvedUrl("service/proc-kill"))
 
   function setLight(effect, brightness, r, g, b) {
     var over = {}
