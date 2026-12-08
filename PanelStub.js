@@ -8,11 +8,11 @@ function stub() {
   var fn = function() { return null }
   var s = {
     tab: -1,
-    foreground: "transparent",
-    urgent: "transparent",
+    foreground: "#e6e6e6",
+    urgent: "#ff5555",
     fontFamily: "monospace",
-    readColour: "transparent",
-    writeColour: "transparent",
+    readColour: "#4dcc8a",
+    writeColour: "#f89f2e",
     cpu: null,
     gpu: null,
     memory: null,
