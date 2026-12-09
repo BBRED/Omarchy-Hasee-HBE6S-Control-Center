@@ -12,19 +12,19 @@ import "../PanelStub.js" as PanelStub
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: pp.tab === 5
+          visible: pageRoot.pp.tab === 5
 
-          PanelSeparator { foreground: pp.foreground }
+          PanelSeparator { foreground: pageRoot.pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("net.title")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: pageRoot.pp.foreground
+            fontFamily: pageRoot.pp.fontFamily
           }
 
           // Every source that is up, each with its own rates and chart.
           Repeater {
-            model: pp.net && pp.net.interfaces ? pp.net.interfaces : []
+            model: pageRoot.pp.net && pageRoot.pp.net.interfaces ? pageRoot.pp.net.interfaces : []
 
             CardBox {
                 panel: panel
@@ -32,15 +32,15 @@ import "../PanelStub.js" as PanelStub
               required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
-              readonly property var netHistory: pp.netRateHistory[netPageBlock.modelData.name] || []
+              readonly property var netHistory: pageRoot.pp.netRateHistory[netPageBlock.modelData.name] || []
 
               StatRow {
                   panel: panel
                 width: parent.width
                 label: netPageBlock.modelData.name
                 valueParts: ratePairParts(netPageBlock.modelData.rxKb, netPageBlock.modelData.txKb,
-                  function(v) { return pp.rateKb(v) },
-                  function(v) { return pp.rateKb(v) })
+                  function(v) { return pageRoot.pp.rateKb(v) },
+                  function(v) { return pageRoot.pp.rateKb(v) })
               }
 
               // Download (green) and upload (amber) over the last samples.
@@ -52,7 +52,7 @@ import "../PanelStub.js" as PanelStub
                   ? [netPageBlock.netHistory.map(function(sample) { return sample[0] }),
                      netPageBlock.netHistory.map(function(sample) { return sample[1] })]
                   : []
-                colours: [pp.readColour, pp.writeColour]
+                colours: [pageRoot.pp.readColour, pageRoot.pp.writeColour]
                 floor: 10
               }
             }
@@ -62,22 +62,22 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
+            visible: !pageRoot.pp.net || !pageRoot.pp.net.interfaces || pageRoot.pp.net.interfaces.length === 0
 
             StatRow {
                 panel: panel
               width: parent.width
-              visible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
+              visible: !pageRoot.pp.net || !pageRoot.pp.net.interfaces || pageRoot.pp.net.interfaces.length === 0
               label: strings.t("net.down")
-              value: pp.rateKb(pp.net ? pp.net.rxKb : null)
+              value: pageRoot.pp.rateKb(pageRoot.pp.net ? pageRoot.pp.net.rxKb : null)
             }
 
             StatRow {
                 panel: panel
               width: parent.width
-              visible: !pp.net || !pp.net.interfaces || pp.net.interfaces.length === 0
+              visible: !pageRoot.pp.net || !pageRoot.pp.net.interfaces || pageRoot.pp.net.interfaces.length === 0
               label: strings.t("net.up")
-              value: pp.rateKb(pp.net ? pp.net.txKb : null)
+              value: pageRoot.pp.rateKb(pageRoot.pp.net ? pageRoot.pp.net.txKb : null)
             }
           }
         }

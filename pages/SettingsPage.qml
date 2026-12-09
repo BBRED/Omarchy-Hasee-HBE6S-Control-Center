@@ -12,14 +12,14 @@ import "../PanelStub.js" as PanelStub
   id: settingsColumn
           width: parent.width
           spacing: Style.space(8)
-          visible: pp.tab === 10
+          visible: settingsColumn.pp.tab === 10
 
-          PanelSeparator { foreground: pp.foreground }
+          PanelSeparator { foreground: settingsColumn.pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("tab.settings")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: settingsColumn.pp.foreground
+            fontFamily: settingsColumn.pp.fontFamily
           }
 
           GroupBox {
@@ -29,8 +29,8 @@ import "../PanelStub.js" as PanelStub
             Text {
               textFormat: Text.PlainText
               text: strings.t("settings.refresh")
-              color: Commons.Util.alpha(pp.foreground, 0.6)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(settingsColumn.pp.foreground, 0.6)
+              font.family: settingsColumn.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -50,11 +50,11 @@ import "../PanelStub.js" as PanelStub
                   height: Style.spacing.controlHeight
                   text: strings.t("settings.seconds").arg(modelData)
                   fontSize: Style.font.caption
-                  foreground: pp.foreground
-                  fontFamily: pp.fontFamily
+                  foreground: settingsColumn.pp.foreground
+                  fontFamily: settingsColumn.pp.fontFamily
                   bordered: true
-                  active: pp.pollSeconds === modelData
-                  onClicked: pp.saveSetting("refreshIntervalSec", modelData)
+                  active: settingsColumn.pp.pollSeconds === modelData
+                  onClicked: settingsColumn.pp.saveSetting("refreshIntervalSec", modelData)
                 }
               }
             }
@@ -68,8 +68,8 @@ import "../PanelStub.js" as PanelStub
               width: parent.width
               textFormat: Text.PlainText
               text: strings.t("settings.bar")
-              color: Commons.Util.alpha(pp.foreground, 0.6)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(settingsColumn.pp.foreground, 0.6)
+              font.family: settingsColumn.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -77,56 +77,56 @@ import "../PanelStub.js" as PanelStub
                 panel: panel
               glyph: "\uf2db"
               label: strings.t("settings.cpu")
-              value: pp.barCpu
-              onToggled: pp.saveSetting("barShowCpu", !pp.barCpu)
+              value: settingsColumn.pp.barCpu
+              onToggled: settingsColumn.pp.saveSetting("barShowCpu", !settingsColumn.pp.barCpu)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf108"
               label: strings.t("settings.gpu")
-              value: pp.barGpu
-              onToggled: pp.saveSetting("barShowGpu", !pp.barGpu)
+              value: settingsColumn.pp.barGpu
+              onToggled: settingsColumn.pp.saveSetting("barShowGpu", !settingsColumn.pp.barGpu)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf2c9"
               label: strings.t("settings.cpuTemp")
-              value: pp.barCpuTemp
-              onToggled: pp.saveSetting("barShowCpuTemp", !pp.barCpuTemp)
+              value: settingsColumn.pp.barCpuTemp
+              onToggled: settingsColumn.pp.saveSetting("barShowCpuTemp", !settingsColumn.pp.barCpuTemp)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf2c7"
               label: strings.t("settings.gpuTemp")
-              value: pp.barGpuTemp
-              onToggled: pp.saveSetting("barShowGpuTemp", !pp.barGpuTemp)
+              value: settingsColumn.pp.barGpuTemp
+              onToggled: settingsColumn.pp.saveSetting("barShowGpuTemp", !settingsColumn.pp.barGpuTemp)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uDB80\uDE10"
               label: strings.t("settings.fan")
-              value: pp.barFan
-              onToggled: pp.saveSetting("barShowFan", !pp.barFan)
+              value: settingsColumn.pp.barFan
+              onToggled: settingsColumn.pp.saveSetting("barShowFan", !settingsColumn.pp.barFan)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uDB80\uDF5B"
               label: strings.t("settings.memory")
-              value: pp.barMemory
-              onToggled: pp.saveSetting("barShowMemory", !pp.barMemory)
+              value: settingsColumn.pp.barMemory
+              onToggled: settingsColumn.pp.saveSetting("barShowMemory", !settingsColumn.pp.barMemory)
             }
 
             ToggleRow {
                 panel: panel
               glyph: "\uf0ac"
               label: strings.t("settings.network")
-              value: pp.barNetwork
-              onToggled: pp.saveSetting("barShowNetwork", !pp.barNetwork)
+              value: settingsColumn.pp.barNetwork
+              onToggled: settingsColumn.pp.saveSetting("barShowNetwork", !settingsColumn.pp.barNetwork)
             }
           }
 
@@ -137,8 +137,8 @@ import "../PanelStub.js" as PanelStub
             Text {
               textFormat: Text.PlainText
               text: strings.t("settings.fanHelper")
-              color: Commons.Util.alpha(pp.foreground, 0.6)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(settingsColumn.pp.foreground, 0.6)
+              font.family: settingsColumn.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -149,25 +149,25 @@ import "../PanelStub.js" as PanelStub
               Button {
                 width: parent.width
                 height: Style.spacing.controlHeight
-                visible: pp.fan === null && pp.ecFan
+                visible: settingsColumn.pp.fan === null && settingsColumn.pp.ecFan
                 text: strings.t("fan.install")
                 fontSize: Style.font.bodySmall
-                foreground: pp.foreground
-                fontFamily: pp.fontFamily
+                foreground: settingsColumn.pp.foreground
+                fontFamily: settingsColumn.pp.fontFamily
                 bordered: true
-                onClicked: pp.manageFanReader(false)
+                onClicked: settingsColumn.pp.manageFanReader(false)
               }
 
               Button {
                 width: parent.width
                 height: Style.spacing.controlHeight
-                visible: pp.ecReader
+                visible: settingsColumn.pp.ecReader
                 text: strings.t("fan.uninstall")
                 fontSize: Style.font.bodySmall
-                foreground: pp.foreground
-                fontFamily: pp.fontFamily
+                foreground: settingsColumn.pp.foreground
+                fontFamily: settingsColumn.pp.fontFamily
                 bordered: true
-                onClicked: pp.manageFanReader(true)
+                onClicked: settingsColumn.pp.manageFanReader(true)
               }
             }
           }
@@ -176,8 +176,8 @@ import "../PanelStub.js" as PanelStub
             width: parent.width
             textFormat: Text.PlainText
             text: strings.t("settings.hint")
-            color: Commons.Util.alpha(pp.foreground, 0.55)
-            font.family: pp.fontFamily
+            color: Commons.Util.alpha(settingsColumn.pp.foreground, 0.55)
+            font.family: settingsColumn.pp.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
           }

@@ -12,14 +12,14 @@ import "../PanelStub.js" as PanelStub
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: pp.tab === 7 && pp.ec !== null
+          visible: pageRoot.pp.tab === 7 && pageRoot.pp.ec !== null
 
-          PanelSeparator { foreground: pp.foreground }
+          PanelSeparator { foreground: pageRoot.pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("light.title")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: pageRoot.pp.foreground
+            fontFamily: pageRoot.pp.fontFamily
           }
 
           GroupBox {
@@ -30,20 +30,20 @@ import "../PanelStub.js" as PanelStub
               id: zoneRow
               width: parent.width
               spacing: Style.space(6)
-              visible: pp.lightZones.length > 0
+              visible: pageRoot.pp.lightZones.length > 0
 
               Repeater {
-                model: pp.lightZones
+                model: pageRoot.pp.lightZones
                 Button {
                   required property var modelData
                   height: Style.spacing.controlHeight
                   text: modelData.zone === 0 ? strings.t("light.zone0")
                     : modelData.zone === 1 ? strings.t("light.zone1") : strings.t("light.zone2")
                   fontSize: Style.font.caption
-                  foreground: pp.foreground
-                  fontFamily: pp.fontFamily
+                  foreground: pageRoot.pp.foreground
+                  fontFamily: pageRoot.pp.fontFamily
                   width: (zoneRow.width - zoneRow.spacing * 2) / 3
-                  active: pp.lightZone === modelData.zone
+                  active: pageRoot.pp.lightZone === modelData.zone
                   onClicked: panel.lightZone = modelData.zone
                 }
               }
@@ -53,7 +53,7 @@ import "../PanelStub.js" as PanelStub
               id: effectRow
               width: parent.width
               spacing: Style.space(3)
-              visible: pp.lightZones.length > 0
+              visible: pageRoot.pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 7) / 8
 
@@ -63,17 +63,17 @@ import "../PanelStub.js" as PanelStub
                   required property var modelData
                   width: effectRow.cellWidth
                   height: Style.spacing.controlHeight
-                  text: pp.effectLabel(modelData)
+                  text: pageRoot.pp.effectLabel(modelData)
                   fontSize: Style.font.caption
-                  foreground: pp.foreground
-                  fontFamily: pp.fontFamily
+                  foreground: pageRoot.pp.foreground
+                  fontFamily: pageRoot.pp.fontFamily
                   bordered: true
-                  active: pp.lightCurrent !== null && pp.lightCurrent.effect === modelData
-                  onClicked: pp.setLight(modelData,
-                    pp.lightCurrent ? pp.lightCurrent.brightness : 128,
-                    pp.lightCurrent ? pp.lightCurrent.r : 255,
-                    pp.lightCurrent ? pp.lightCurrent.g : 186,
-                    pp.lightCurrent ? pp.lightCurrent.b : 0)
+                  active: pageRoot.pp.lightCurrent !== null && pageRoot.pp.lightCurrent.effect === modelData
+                  onClicked: pageRoot.pp.setLight(modelData,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.brightness : 128,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.r : 255,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.g : 186,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.b : 0)
                 }
               }
             }
@@ -82,7 +82,7 @@ import "../PanelStub.js" as PanelStub
               id: brightnessRow
               width: parent.width
               spacing: Style.space(6)
-              visible: pp.lightZones.length > 0
+              visible: pageRoot.pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 2) / 3
 
@@ -95,14 +95,14 @@ import "../PanelStub.js" as PanelStub
                   text: modelData === 64 ? strings.t("light.dim")
                     : modelData === 128 ? strings.t("light.mid") : strings.t("light.bright")
                   fontSize: Style.font.caption
-                  foreground: pp.foreground
-                  fontFamily: pp.fontFamily
+                  foreground: pageRoot.pp.foreground
+                  fontFamily: pageRoot.pp.fontFamily
                   bordered: true
-                  active: pp.lightCurrent !== null && pp.lightCurrent.brightness === modelData
-                  onClicked: pp.setLight(pp.lightCurrent ? pp.lightCurrent.effect : 0, modelData,
-                    pp.lightCurrent ? pp.lightCurrent.r : 255,
-                    pp.lightCurrent ? pp.lightCurrent.g : 186,
-                    pp.lightCurrent ? pp.lightCurrent.b : 0)
+                  active: pageRoot.pp.lightCurrent !== null && pageRoot.pp.lightCurrent.brightness === modelData
+                  onClicked: pageRoot.pp.setLight(pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.effect : 0, modelData,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.r : 255,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.g : 186,
+                    pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.b : 0)
                 }
               }
             }
@@ -111,7 +111,7 @@ import "../PanelStub.js" as PanelStub
               id: colourRow
               width: parent.width
               spacing: Style.space(4)
-              visible: pp.lightZones.length > 0
+              visible: pageRoot.pp.lightZones.length > 0
 
               readonly property real cellWidth: (width - spacing * 5) / 6
 
@@ -132,17 +132,17 @@ import "../PanelStub.js" as PanelStub
                   // the old black selection ring fought the colour. Selection
                   // is now a 3 px ring in the theme foreground, and hover
                   // only thins the outline, so the colour never changes.
-                  readonly property bool chosen: pp.lightCurrent !== null
-                    && pp.lightCurrent.r === modelData.r
-                    && pp.lightCurrent.g === modelData.g
-                    && pp.lightCurrent.b === modelData.b
+                  readonly property bool chosen: pageRoot.pp.lightCurrent !== null
+                    && pageRoot.pp.lightCurrent.r === modelData.r
+                    && pageRoot.pp.lightCurrent.g === modelData.g
+                    && pageRoot.pp.lightCurrent.b === modelData.b
                   width: colourRow.cellWidth
                   height: Style.spacing.controlHeight
                   radius: Style.cornerRadius
                   color: Qt.rgba(modelData.r / 255, modelData.g / 255,
                                  modelData.b / 255, 1)
                   border.width: chosen ? 3 : (hover.containsMouse ? 2 : 0)
-                  border.color: pp.foreground
+                  border.color: pageRoot.pp.foreground
                   Behavior on border.width {
                     NumberAnimation { duration: Style.duration(120) }
                   }
@@ -152,9 +152,9 @@ import "../PanelStub.js" as PanelStub
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: pp.setLight(
-                      pp.lightCurrent ? pp.lightCurrent.effect : 0,
-                      pp.lightCurrent ? pp.lightCurrent.brightness : 128,
+                    onClicked: pageRoot.pp.setLight(
+                      pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.effect : 0,
+                      pageRoot.pp.lightCurrent ? pageRoot.pp.lightCurrent.brightness : 128,
                       colourButton.modelData.r, colourButton.modelData.g,
                       colourButton.modelData.b)
                   }
@@ -165,24 +165,24 @@ import "../PanelStub.js" as PanelStub
             Button {
               width: parent.width
               height: Style.spacing.controlHeight
-              text: pp.lightCurrent && pp.lightCurrent.brightness > 0
+              text: pageRoot.pp.lightCurrent && pageRoot.pp.lightCurrent.brightness > 0
                 ? strings.t("light.off") : strings.t("light.on")
               fontSize: Style.font.caption
-              foreground: pp.foreground
-              fontFamily: pp.fontFamily
+              foreground: pageRoot.pp.foreground
+              fontFamily: pageRoot.pp.fontFamily
               bordered: true
-              onClicked: pp.toggleLight()
+              onClicked: pageRoot.pp.toggleLight()
             }
 
             ToggleRow {
                 panel: panel
               label: strings.t("light.kbdled")
-              value: pp.kbdledState === 1
+              value: pageRoot.pp.kbdledState === 1
               helpText: strings.t("light.kbdledHint")
               onToggled: {
-                var turningOn = pp.kbdledState !== 1
+                var turningOn = pageRoot.pp.kbdledState !== 1
                 panel.kbdledOverride = turningOn ? 1 : 0
-                pp.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
+                pageRoot.pp.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
               }
             }
 
@@ -192,11 +192,11 @@ import "../PanelStub.js" as PanelStub
               label: "键"
               onText: strings.t("light.winlockOn")
               offText: strings.t("light.winlockOff")
-              value: pp.winlockState === 1
+              value: pageRoot.pp.winlockState === 1
               onToggled: {
-                var turningOn = pp.winlockState !== 1
+                var turningOn = pageRoot.pp.winlockState !== 1
                 panel.winlockOverride = turningOn ? 1 : 0
-                pp.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
+                pageRoot.pp.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
               }
             }
 
@@ -204,12 +204,12 @@ import "../PanelStub.js" as PanelStub
             // bridge latches on the first error and stops writing for good.
             Text {
               width: parent.width
-              visible: !!(pp.lighting && pp.lighting.blocked)
+              visible: !!(pageRoot.pp.lighting && pageRoot.pp.lighting.blocked)
               textFormat: Text.PlainText
-              text: pp.lighting && pp.lighting.blocked
-                ? strings.t("light.blocked").arg(pp.lighting.blocked) : ""
-              color: pp.urgent
-              font.family: pp.fontFamily
+              text: pageRoot.pp.lighting && pageRoot.pp.lighting.blocked
+                ? strings.t("light.blocked").arg(pageRoot.pp.lighting.blocked) : ""
+              color: pageRoot.pp.urgent
+              font.family: pageRoot.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
             }

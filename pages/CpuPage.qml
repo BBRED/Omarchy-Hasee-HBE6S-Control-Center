@@ -13,14 +13,14 @@ import "../PanelStub.js" as PanelStub
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: pp.tab === 1
+          visible: pageRoot.pp.tab === 1
 
-          PanelSeparator { foreground: pp.foreground }
+          PanelSeparator { foreground: pageRoot.pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.cpu")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: pageRoot.pp.foreground
+            fontFamily: pageRoot.pp.fontFamily
           }
 
           // Temperature and frequency sit side by side as the first row,
@@ -35,35 +35,35 @@ import "../PanelStub.js" as PanelStub
             CardBox {
                 panel: panel
               width: visible
-                ? (pp.cpu !== null && pp.cpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pp.cpu !== null && pp.cpu.temp !== null
+              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.temp !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.temperature")
-                value: pp.cpu && pp.cpu.temp !== null ? pp.celsius(pp.cpu.temp) : ""
-                fraction: fill(pp.cpu ? pp.cpu.temp : null, 100)
-                fillColor: heatColor(pp.cpu ? pp.cpu.temp : null, 80, 90)
+                value: pageRoot.pp.cpu && pageRoot.pp.cpu.temp !== null ? pageRoot.pp.celsius(pageRoot.pp.cpu.temp) : ""
+                fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.temp : null, 100)
+                fillColor: heatColor(pageRoot.pp.cpu ? pageRoot.pp.cpu.temp : null, 80, 90)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (pp.cpu !== null && pp.cpu.freqCur !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.freqCur !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pp.cpu !== null && pp.cpu.freqCur !== null
+              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.freqCur !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.frequency")
-                value: pp.cpu && pp.cpu.freqCur !== null
-                  ? numbered(pp.cpu.freqCur, 0)
-                    + (pp.cpu.freqMax !== null
-                      ? " / " + numbered(pp.cpu.freqMax, 0) : "") + " MHz"
+                value: pageRoot.pp.cpu && pageRoot.pp.cpu.freqCur !== null
+                  ? numbered(pageRoot.pp.cpu.freqCur, 0)
+                    + (pageRoot.pp.cpu.freqMax !== null
+                      ? " / " + numbered(pageRoot.pp.cpu.freqMax, 0) : "") + " MHz"
                   : ""
-                fraction: fill(pp.cpu ? pp.cpu.freqCur : null, pp.cpu && pp.cpu.freqMax !== null ? pp.cpu.freqMax : 1)
+                fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.freqCur : null, pageRoot.pp.cpu && pageRoot.pp.cpu.freqMax !== null ? pageRoot.pp.cpu.freqMax : 1)
               }
             }
           }
@@ -73,18 +73,18 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pp.perCore.length > 0 || (pp.cpu !== null && pp.cpu.usage !== null)
+            visible: pageRoot.pp.perCore.length > 0 || (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.usage !== null)
 
             Item {
               id: coreChart
               width: parent.width
-              height: pp.perCore.length > 0 ? Style.space(44) : 0
-              visible: pp.perCore.length > 0
+              height: pageRoot.pp.perCore.length > 0 ? Style.space(44) : 0
+              visible: pageRoot.pp.perCore.length > 0
               clip: true
 
               readonly property real gap: Style.space(2)
               readonly property real cellWidth: Math.max(1,
-                (width - gap * Math.max(0, pp.perCore.length - 1)) / Math.max(1, pp.perCore.length))
+                (width - gap * Math.max(0, pageRoot.pp.perCore.length - 1)) / Math.max(1, pageRoot.pp.perCore.length))
 
               Row {
                 anchors.left: parent.left
@@ -94,7 +94,7 @@ import "../PanelStub.js" as PanelStub
                 spacing: coreChart.gap
 
                 Repeater {
-                  model: pp.perCore
+                  model: pageRoot.pp.perCore
 
                   Item {
                     required property var modelData
@@ -107,10 +107,10 @@ import "../PanelStub.js" as PanelStub
                         typeof modelData.usage === "number" ? modelData.usage : 0)) / 100)
                       anchors.bottom: parent.bottom
                       radius: 1
-                      color: Model.level(modelData.usage, 60, 85) >= 2 ? pp.urgent
+                      color: Model.level(modelData.usage, 60, 85) >= 2 ? pageRoot.pp.urgent
                         : Model.level(modelData.usage, 60, 85) >= 1
-                          ? Commons.Util.alpha(pp.foreground, 0.85)
-                          : Commons.Util.alpha(pp.foreground, 0.4)
+                          ? Commons.Util.alpha(pageRoot.pp.foreground, 0.85)
+                          : Commons.Util.alpha(pageRoot.pp.foreground, 0.4)
                     }
                   }
                 }
@@ -119,10 +119,10 @@ import "../PanelStub.js" as PanelStub
 
             Meter {
                 panel: panel
-              visible: pp.cpu !== null && pp.cpu.usage !== null
+              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.usage !== null
               label: strings.t("panel.usage")
-              value: pp.cpu && pp.cpu.usage !== null ? pp.percent(pp.cpu.usage) : ""
-              fraction: fill(pp.cpu ? pp.cpu.usage : null, 100)
+              value: pageRoot.pp.cpu && pageRoot.pp.cpu.usage !== null ? pageRoot.pp.percent(pageRoot.pp.cpu.usage) : ""
+              fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.usage : null, 100)
             }
           }
 
@@ -132,20 +132,20 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pp.loadHistory.length > 1
+            visible: pageRoot.pp.loadHistory.length > 1
 
             Canvas {
               id: loadChart
               width: parent.width
-              height: pp.loadHistory.length > 1 ? Style.space(72) : 0
-              visible: pp.loadHistory.length > 1
+              height: pageRoot.pp.loadHistory.length > 1 ? Style.space(72) : 0
+              visible: pageRoot.pp.loadHistory.length > 1
 
               onPaint: {
                 var ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
-                var samples = pp.loadHistory
+                var samples = pageRoot.pp.loadHistory
                 if (samples.length < 2) return
-                var cap = pp.cpu && pp.cpu.cores ? Math.max(1, pp.cpu.cores) : 1
+                var cap = pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? Math.max(1, pageRoot.pp.cpu.cores) : 1
                 var top = 2
                 var bottom = height - 10
                 var usable = bottom - top
@@ -153,11 +153,11 @@ import "../PanelStub.js" as PanelStub
                 // Zone backdrop: idle (bottom half) stays quiet, busy (top
                 // half) is tinted, so a flat line at the bottom visibly reads
                 // as "idle" rather than "chart broken".
-                ctx.fillStyle = Commons.Util.alpha(pp.foreground, 0.04)
+                ctx.fillStyle = Commons.Util.alpha(pageRoot.pp.foreground, 0.04)
                 ctx.fillRect(0, top, width, halfY - top)
                 // Half-capacity reference: above this line half the threads
                 // are busy; the top edge is fully saturated.
-                ctx.strokeStyle = Commons.Util.alpha(pp.foreground, 0.20)
+                ctx.strokeStyle = Commons.Util.alpha(pageRoot.pp.foreground, 0.20)
                 ctx.lineWidth = 1
                 ctx.setLineDash([4, 3])
                 ctx.beginPath()
@@ -166,7 +166,7 @@ import "../PanelStub.js" as PanelStub
                 ctx.stroke()
                 ctx.setLineDash([])
                 // 0 baseline.
-                ctx.strokeStyle = Commons.Util.alpha(pp.foreground, 0.12)
+                ctx.strokeStyle = Commons.Util.alpha(pageRoot.pp.foreground, 0.12)
                 ctx.beginPath()
                 ctx.moveTo(0, bottom)
                 ctx.lineTo(width, bottom)
@@ -174,7 +174,7 @@ import "../PanelStub.js" as PanelStub
                 ctx.lineWidth = Math.max(1, Style.space(1))
                 var shades = [0.95, 0.6, 0.35]
                 for (var s = 0; s < 3; s++) {
-                  ctx.strokeStyle = Commons.Util.alpha(pp.foreground, shades[s])
+                  ctx.strokeStyle = Commons.Util.alpha(pageRoot.pp.foreground, shades[s])
                   ctx.beginPath()
                   for (var j = 0; j < samples.length; j++) {
                     var x = width * j / (samples.length - 1)
@@ -193,8 +193,8 @@ import "../PanelStub.js" as PanelStub
                 ctx.beginPath()
                 ctx.arc(width - 3, lastY, Math.max(2, Style.space(2)), 0, Math.PI * 2)
                 ctx.fill()
-                ctx.fillStyle = Commons.Util.alpha(pp.foreground, 0.65)
-                ctx.font = (Style.font.caption || 10) + "px " + pp.fontFamily
+                ctx.fillStyle = Commons.Util.alpha(pageRoot.pp.foreground, 0.65)
+                ctx.font = (Style.font.caption || 10) + "px " + pageRoot.pp.fontFamily
                 ctx.textAlign = "right"
                 ctx.fillText(numbered(last, 2), width - 8,
                   Math.max(top + 10, Math.min(bottom - 3, lastY - 4)))
@@ -210,31 +210,31 @@ import "../PanelStub.js" as PanelStub
             // same current / max pattern the other meters use.
             Meter {
                 panel: panel
-              visible: pp.loadHistory.length > 0
+              visible: pageRoot.pp.loadHistory.length > 0
               label: strings.t("panel.load")
-              value: pp.loadHistory.length > 0 && pp.cpu && pp.cpu.cores !== null
-                ? numbered(load1(), 2) + " / " + numbered(pp.cpu.cores, 0)
-                : pp.loadHistory.length > 0 ? numbered(load1(), 2) : ""
-              split: pp.loadHistory.length > 0 && pp.cpu && pp.cpu.cores
-                ? pp.percent(load1() / pp.cpu.cores * 100) : ""
-              fraction: fill(load1(), pp.cpu && pp.cpu.cores ? pp.cpu.cores : 1)
+              value: pageRoot.pp.loadHistory.length > 0 && pageRoot.pp.cpu && pageRoot.pp.cpu.cores !== null
+                ? numbered(load1(), 2) + " / " + numbered(pageRoot.pp.cpu.cores, 0)
+                : pageRoot.pp.loadHistory.length > 0 ? numbered(load1(), 2) : ""
+              split: pageRoot.pp.loadHistory.length > 0 && pageRoot.pp.cpu && pageRoot.pp.cpu.cores
+                ? pageRoot.pp.percent(load1() / pageRoot.pp.cpu.cores * 100) : ""
+              fraction: fill(load1(), pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores : 1)
               fillColor: heatColor(load1(),
-                pp.cpu && pp.cpu.cores ? pp.cpu.cores * 0.5 : 1,
-                pp.cpu && pp.cpu.cores ? pp.cpu.cores * 0.9 : 1)
+                pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores * 0.5 : 1,
+                pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores * 0.9 : 1)
             }
 
             // The numbers under the charts, in the same order as before.
             Text {
-              visible: pp.loadHistory.length > 0
+              visible: pageRoot.pp.loadHistory.length > 0
               textFormat: Text.PlainText
               text: {
                 var _lang = strings.language
-                var last = pp.loadHistory.length > 0 ? pp.loadHistory[pp.loadHistory.length - 1] : [0, 0, 0]
+                var last = pageRoot.pp.loadHistory.length > 0 ? pageRoot.pp.loadHistory[pageRoot.pp.loadHistory.length - 1] : [0, 0, 0]
                 return strings.t("values.loadSeries")
                   .arg(numbered(last[0], 2)).arg(numbered(last[1], 2)).arg(numbered(last[2], 2))
               }
-              color: Commons.Util.alpha(pp.foreground, 0.6)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(pageRoot.pp.foreground, 0.6)
+              font.family: pageRoot.pp.fontFamily
               font.pixelSize: Style.font.caption
             }
           }
@@ -245,46 +245,46 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pp.cpu !== null
-              && (pp.cpu.cores !== null || pp.cpu.power !== null
-                || pp.cpu.pl1 !== null || pp.cpu.pl2 !== null
-                || pp.cpu.noTurbo !== null || pp.cpu.maxPerfPct !== null)
+            visible: pageRoot.pp.cpu !== null
+              && (pageRoot.pp.cpu.cores !== null || pageRoot.pp.cpu.power !== null
+                || pageRoot.pp.cpu.pl1 !== null || pageRoot.pp.cpu.pl2 !== null
+                || pageRoot.pp.cpu.noTurbo !== null || pageRoot.pp.cpu.maxPerfPct !== null)
 
             StatRow {
                 panel: panel
-              visible: pp.cpu !== null && pp.cpu.cores !== null
+              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.cores !== null
               label: strings.t("panel.threads")
-              value: pp.cpu && pp.cpu.cores !== null ? numbered(pp.cpu.cores, 0) : ""
+              value: pageRoot.pp.cpu && pageRoot.pp.cpu.cores !== null ? numbered(pageRoot.pp.cpu.cores, 0) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pp.cpu !== null && pp.cpu.power !== null
+              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.power !== null
               label: strings.t("panel.cpuPower")
-              value: pp.cpu && pp.cpu.power !== null ? watts(pp.cpu.power) : ""
+              value: pageRoot.pp.cpu && pageRoot.pp.cpu.power !== null ? watts(pageRoot.pp.cpu.power) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pp.cpu !== null && (pp.cpu.pl1 !== null || pp.cpu.pl2 !== null)
+              visible: pageRoot.pp.cpu !== null && (pageRoot.pp.cpu.pl1 !== null || pageRoot.pp.cpu.pl2 !== null)
               label: strings.t("panel.powerLimits")
-              value: pp.cpu
+              value: pageRoot.pp.cpu
                 ? strings.t("values.powerLimits")
-                    .arg(pp.cpu.pl1 !== null ? numbered(pp.cpu.pl1, 0) : "\u2014")
-                    .arg(pp.cpu.pl2 !== null ? numbered(pp.cpu.pl2, 0) : "\u2014")
+                    .arg(pageRoot.pp.cpu.pl1 !== null ? numbered(pageRoot.pp.cpu.pl1, 0) : "\u2014")
+                    .arg(pageRoot.pp.cpu.pl2 !== null ? numbered(pageRoot.pp.cpu.pl2, 0) : "\u2014")
                 : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pp.cpu !== null && (pp.cpu.noTurbo !== null || pp.cpu.maxPerfPct !== null)
+              visible: pageRoot.pp.cpu !== null && (pageRoot.pp.cpu.noTurbo !== null || pageRoot.pp.cpu.maxPerfPct !== null)
               label: strings.t("panel.turbo")
               value: {
                 var _lang = strings.language
-                if (!pp.cpu) return ""
-                var state = pp.cpu.noTurbo === true ? strings.t("panel.turboOff")
-                  : pp.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
-                var cap = pp.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(pp.cpu.maxPerfPct, 0)) : ""
+                if (!pageRoot.pp.cpu) return ""
+                var state = pageRoot.pp.cpu.noTurbo === true ? strings.t("panel.turboOff")
+                  : pageRoot.pp.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
+                var cap = pageRoot.pp.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(pageRoot.pp.cpu.maxPerfPct, 0)) : ""
                 if (state !== "" && cap !== "") return state + " \u00b7 " + cap
                 return state !== "" ? state : cap
               }

@@ -12,14 +12,14 @@ import "../PanelStub.js" as PanelStub
   property var keyCatcher
           width: parent.width
           spacing: Style.space(8)
-          visible: pp.tab === 2
+          visible: pageRoot.pp.tab === 2
 
-          PanelSeparator { foreground: pp.foreground }
+          PanelSeparator { foreground: pageRoot.pp.foreground }
 
           PanelSectionHeader {
             text: strings.t("panel.gpu")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: pageRoot.pp.foreground
+            fontFamily: pageRoot.pp.fontFamily
           }
 
           // The four meter cards sit two to a row: usage / frequency, then
@@ -34,31 +34,31 @@ import "../PanelStub.js" as PanelStub
             CardBox {
                 panel: panel
               width: parent.width
-              visible: pp.gpu !== null && pp.gpu.usage !== null
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.usage !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.usage")
-                value: pp.gpu && pp.gpu.usage !== null ? pp.percent(pp.gpu.usage) : ""
-                fraction: fill(pp.gpu ? pp.gpu.usage : null, 100)
+                value: pageRoot.pp.gpu && pageRoot.pp.gpu.usage !== null ? pageRoot.pp.percent(pageRoot.pp.gpu.usage) : ""
+                fraction: fill(pageRoot.pp.gpu ? pageRoot.pp.gpu.usage : null, 100)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (pp.gpu !== null && pp.gpu.usage !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.pp.gpu !== null && pageRoot.pp.gpu.usage !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pp.gpu !== null && pp.gpu.freqCur !== null
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.freqCur !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.frequency")
-                value: pp.gpu && pp.gpu.freqCur !== null
-                  ? numbered(pp.gpu.freqCur, 0)
-                    + (pp.gpu.freqMax !== null ? " / " + numbered(pp.gpu.freqMax, 0) : "") + " MHz"
+                value: pageRoot.pp.gpu && pageRoot.pp.gpu.freqCur !== null
+                  ? numbered(pageRoot.pp.gpu.freqCur, 0)
+                    + (pageRoot.pp.gpu.freqMax !== null ? " / " + numbered(pageRoot.pp.gpu.freqMax, 0) : "") + " MHz"
                   : ""
-                fraction: fill(pp.gpu ? pp.gpu.freqCur : null, pp.gpu && pp.gpu.freqMax !== null ? pp.gpu.freqMax : 1)
+                fraction: fill(pageRoot.pp.gpu ? pageRoot.pp.gpu.freqCur : null, pageRoot.pp.gpu && pageRoot.pp.gpu.freqMax !== null ? pageRoot.pp.gpu.freqMax : 1)
               }
             }
           }
@@ -72,32 +72,32 @@ import "../PanelStub.js" as PanelStub
             CardBox {
                 panel: panel
               width: visible
-                ? (pp.gpu !== null && pp.gpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.pp.gpu !== null && pageRoot.pp.gpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pp.gpu !== null && pp.gpu.temp !== null
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.temp !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.temperature")
-                value: pp.gpu && pp.gpu.temp !== null ? pp.celsius(pp.gpu.temp) : ""
-                fraction: fill(pp.gpu ? pp.gpu.temp : null, 100)
-                fillColor: heatColor(pp.gpu ? pp.gpu.temp : null, 80, 90)
+                value: pageRoot.pp.gpu && pageRoot.pp.gpu.temp !== null ? pageRoot.pp.celsius(pageRoot.pp.gpu.temp) : ""
+                fraction: fill(pageRoot.pp.gpu ? pageRoot.pp.gpu.temp : null, 100)
+                fillColor: heatColor(pageRoot.pp.gpu ? pageRoot.pp.gpu.temp : null, 80, 90)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (pp.gpu !== null && pp.gpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.pp.gpu !== null && pageRoot.pp.gpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pp.gpu !== null && pp.gpu.vramTotal !== null
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.vramTotal !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.vram")
                 value: vramText()
-                fraction: pp.gpu && pp.gpu.vramUsed !== null && pp.gpu.vramTotal
-                  ? fill(pp.gpu.vramUsed, pp.gpu.vramTotal) : 0
+                fraction: pageRoot.pp.gpu && pageRoot.pp.gpu.vramUsed !== null && pageRoot.pp.gpu.vramTotal
+                  ? fill(pageRoot.pp.gpu.vramUsed, pageRoot.pp.gpu.vramTotal) : 0
               }
             }
           }
@@ -111,10 +111,10 @@ import "../PanelStub.js" as PanelStub
 
             Text {
               textFormat: Text.PlainText
-              visible: pp.gpu === null || pp.gpu.name === ""
+              visible: pageRoot.pp.gpu === null || pageRoot.pp.gpu.name === ""
               text: strings.t("panel.noGpu")
-              color: Commons.Util.alpha(pp.foreground, 0.6)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(pageRoot.pp.foreground, 0.6)
+              font.family: pageRoot.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
               width: parent.width
@@ -122,10 +122,10 @@ import "../PanelStub.js" as PanelStub
 
             Text {
               textFormat: Text.PlainText
-              visible: pp.gpu !== null && pp.gpu.name !== ""
-              text: pp.gpu ? pp.gpu.name : ""
-              color: Commons.Util.alpha(pp.foreground, 0.75)
-              font.family: pp.fontFamily
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.name !== ""
+              text: pageRoot.pp.gpu ? pageRoot.pp.gpu.name : ""
+              color: Commons.Util.alpha(pageRoot.pp.foreground, 0.75)
+              font.family: pageRoot.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               elide: Text.ElideRight
               width: parent.width
@@ -133,20 +133,20 @@ import "../PanelStub.js" as PanelStub
 
             StatRow {
                 panel: panel
-              visible: pp.gpu !== null && pp.gpu.power !== null
+              visible: pageRoot.pp.gpu !== null && pageRoot.pp.gpu.power !== null
               label: strings.t("panel.power")
-              value: pp.gpu && pp.gpu.power !== null ? watts(pp.gpu.power) : ""
+              value: pageRoot.pp.gpu && pageRoot.pp.gpu.power !== null ? watts(pageRoot.pp.gpu.power) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pp.gpu !== null
-                && (pp.gpu.powerDefLimit !== null || pp.gpu.powerMaxLimit !== null)
+              visible: pageRoot.pp.gpu !== null
+                && (pageRoot.pp.gpu.powerDefLimit !== null || pageRoot.pp.gpu.powerMaxLimit !== null)
               label: strings.t("panel.powerLimits")
-              value: pp.gpu
+              value: pageRoot.pp.gpu
                 ? strings.t("values.powerLimits")
-                    .arg(pp.gpu.powerDefLimit !== null ? numbered(pp.gpu.powerDefLimit, 0) : "\u2014")
-                    .arg(pp.gpu.powerMaxLimit !== null ? numbered(pp.gpu.powerMaxLimit, 0) : "\u2014")
+                    .arg(pageRoot.pp.gpu.powerDefLimit !== null ? numbered(pageRoot.pp.gpu.powerDefLimit, 0) : "\u2014")
+                    .arg(pageRoot.pp.gpu.powerMaxLimit !== null ? numbered(pageRoot.pp.gpu.powerMaxLimit, 0) : "\u2014")
                 : ""
             }
           }

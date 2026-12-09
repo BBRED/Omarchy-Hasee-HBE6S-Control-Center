@@ -14,7 +14,7 @@ import "../PanelStub.js" as PanelStub
   id: procColumn
           width: parent.width
           spacing: Style.space(6)
-          visible: pp.tab === 6
+          visible: procColumn.pp.tab === 6
 
           // What the search box is filtering by right now.
           property string procQuery: ""
@@ -62,7 +62,7 @@ import "../PanelStub.js" as PanelStub
           })
 
           readonly property var sortedProcs: {
-            var rows = pp.procs.slice()
+            var rows = procColumn.pp.procs.slice()
             // Name, PID and listening port all match the same query, so
             // "chrome", a bare PID and a port number are one search box.
             var query = procQuery.trim().toLowerCase()
@@ -276,13 +276,13 @@ import "../PanelStub.js" as PanelStub
             else { sortKey = key; sortAsc = key === "name" }
           }
 
-          PanelSeparator { id: procSep; foreground: pp.foreground }
+          PanelSeparator { id: procSep; foreground: procColumn.pp.foreground }
 
           PanelSectionHeader {
             id: procHeader
             text: strings.t("proc.title")
-            foreground: pp.foreground
-            fontFamily: pp.fontFamily
+            foreground: procColumn.pp.foreground
+            fontFamily: procColumn.pp.fontFamily
           }
 
           // Search box at the top of the page: filters by name, PID or
@@ -293,13 +293,13 @@ import "../PanelStub.js" as PanelStub
             width: parent.width
             height: Style.space(26)
             radius: Style.space(4)
-            color: Commons.Util.alpha(pp.foreground, procSearch.activeFocus ? 0.10 : 0.05)
+            color: Commons.Util.alpha(procColumn.pp.foreground, procSearch.activeFocus ? 0.10 : 0.05)
             // Focus is loud on purpose: an accent border two pixels wide and
             // a brighter fill make it obvious the next keystrokes go here.
             border.width: procSearch.activeFocus ? 2 : 1
             border.color: procSearch.activeFocus
               ? Commons.Color.accent
-              : Commons.Util.alpha(pp.foreground, 0.16)
+              : Commons.Util.alpha(procColumn.pp.foreground, 0.16)
 
             Behavior on border.color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
 
@@ -317,8 +317,8 @@ import "../PanelStub.js" as PanelStub
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: "\uf002"
-              color: procSearch.activeFocus ? Commons.Color.accent : Commons.Util.alpha(pp.foreground, 0.55)
-              font.family: pp.fontFamily
+              color: procSearch.activeFocus ? Commons.Color.accent : Commons.Util.alpha(procColumn.pp.foreground, 0.55)
+              font.family: procColumn.pp.fontFamily
               font.pixelSize: Style.font.caption
             }
 
@@ -330,8 +330,8 @@ import "../PanelStub.js" as PanelStub
               anchors.right: parent.right
               anchors.rightMargin: Style.space(6)
               anchors.verticalCenter: parent.verticalCenter
-              color: pp.foreground
-              font.family: pp.fontFamily
+              color: procColumn.pp.foreground
+              font.family: procColumn.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               onTextChanged: procColumn.procQuery = text
               // Escape or Enter hands the keys back to the panel, so j/k
@@ -356,8 +356,8 @@ import "../PanelStub.js" as PanelStub
               visible: procSearch.text.length === 0 && !procSearch.preeditText
               textFormat: Text.PlainText
               text: strings.t("proc.search")
-              color: Commons.Util.alpha(pp.foreground, 0.45)
-              font.family: pp.fontFamily
+              color: Commons.Util.alpha(procColumn.pp.foreground, 0.45)
+              font.family: procColumn.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               elide: Text.ElideRight
             }
@@ -368,9 +368,9 @@ import "../PanelStub.js" as PanelStub
             width: parent.width
             visible: procColumn.sortedProcs.length === 0
             textFormat: Text.PlainText
-            text: pp.procs.length === 0 ? strings.t("proc.empty") : strings.t("proc.noMatches")
-            color: Commons.Util.alpha(pp.foreground, 0.6)
-            font.family: pp.fontFamily
+            text: procColumn.pp.procs.length === 0 ? strings.t("proc.empty") : strings.t("proc.noMatches")
+            color: Commons.Util.alpha(procColumn.pp.foreground, 0.6)
+            font.family: procColumn.pp.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
           }
@@ -399,10 +399,10 @@ import "../PanelStub.js" as PanelStub
                   height: Style.space(18)
                   radius: Style.space(4)
                   color: procColumn.sortKey === modelData.key
-                    ? Commons.Util.alpha(pp.foreground, 0.18)
-                    : Commons.Util.alpha(pp.foreground, 0.10)
+                    ? Commons.Util.alpha(procColumn.pp.foreground, 0.18)
+                    : Commons.Util.alpha(procColumn.pp.foreground, 0.10)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.16)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.16)
 
                   Text {
                     anchors.fill: parent
@@ -416,9 +416,9 @@ import "../PanelStub.js" as PanelStub
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     color: procColumn.sortKey === headerCell.modelData.key
-                      ? pp.foreground
-                      : Commons.Util.alpha(pp.foreground, 0.65)
-                    font.family: pp.fontFamily
+                      ? procColumn.pp.foreground
+                      : Commons.Util.alpha(procColumn.pp.foreground, 0.65)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: true
                   }
@@ -513,10 +513,10 @@ import "../PanelStub.js" as PanelStub
                   height: Style.space(22)
                   radius: Style.space(4)
                   color: procRow.isGroup
-                    ? Commons.Util.alpha(pp.foreground, 0.10)
-                    : Commons.Util.alpha(pp.foreground, 0.05)
+                    ? Commons.Util.alpha(procColumn.pp.foreground, 0.10)
+                    : Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   MouseArea {
                     anchors.fill: parent
@@ -537,8 +537,8 @@ import "../PanelStub.js" as PanelStub
                       + (procRow.isGroup ? "（" + procRow.count + "）" : "")
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
-                    color: pp.foreground
-                    font.family: pp.fontFamily
+                    color: procColumn.pp.foreground
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: procRow.isGroup
                   }
@@ -548,9 +548,9 @@ import "../PanelStub.js" as PanelStub
                   width: procColumn.cpuWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(pp.foreground, 0.05)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -560,8 +560,8 @@ import "../PanelStub.js" as PanelStub
                     text: procRow.cpu >= 0 ? numbered(procRow.cpu, 1) + "%" : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
-                    color: Commons.Util.alpha(pp.foreground, 0.75)
-                    font.family: pp.fontFamily
+                    color: Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -570,9 +570,9 @@ import "../PanelStub.js" as PanelStub
                   width: procColumn.gpuWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(pp.foreground, 0.05)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -583,8 +583,8 @@ import "../PanelStub.js" as PanelStub
                       ? numbered(procRow.gpu, 0) + "%" : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
-                    color: Commons.Util.alpha(pp.foreground, 0.75)
-                    font.family: pp.fontFamily
+                    color: Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -593,9 +593,9 @@ import "../PanelStub.js" as PanelStub
                   width: procColumn.memWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(pp.foreground, 0.05)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -605,8 +605,8 @@ import "../PanelStub.js" as PanelStub
                     text: procRow.memMb >= 0 ? strings.t("values.mb").arg(numbered(procRow.memMb, 0)) : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
-                    color: Commons.Util.alpha(pp.foreground, 0.75)
-                    font.family: pp.fontFamily
+                    color: Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -616,10 +616,10 @@ import "../PanelStub.js" as PanelStub
                   height: Style.space(22)
                   radius: Style.space(4)
                   color: procRow.ports !== ""
-                    ? Commons.Util.alpha(pp.foreground, 0.09)
-                    : Commons.Util.alpha(pp.foreground, 0.05)
+                    ? Commons.Util.alpha(procColumn.pp.foreground, 0.09)
+                    : Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -632,8 +632,8 @@ import "../PanelStub.js" as PanelStub
                     verticalAlignment: Text.AlignVCenter
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: Style.font.caption - 2
-                    color: Commons.Util.alpha(pp.foreground, 0.7)
-                    font.family: pp.fontFamily
+                    color: Commons.Util.alpha(procColumn.pp.foreground, 0.7)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -642,9 +642,9 @@ import "../PanelStub.js" as PanelStub
                   width: procColumn.downWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(pp.foreground, 0.05)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -652,12 +652,12 @@ import "../PanelStub.js" as PanelStub
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
                     text: procRow.netDownKb >= 0 && procRow.netDownKb > 0
-                      ? "\u2193 " + pp.rateKb(procRow.netDownKb) : "\u2014"
+                      ? "\u2193 " + procColumn.pp.rateKb(procRow.netDownKb) : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     color: procRow.netDownKb >= 0 && procRow.netDownKb > 0
-                      ? pp.readColour : Commons.Util.alpha(pp.foreground, 0.75)
-                    font.family: pp.fontFamily
+                      ? procColumn.pp.readColour : Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -666,9 +666,9 @@ import "../PanelStub.js" as PanelStub
                   width: procColumn.upWidth
                   height: Style.space(22)
                   radius: Style.space(4)
-                  color: Commons.Util.alpha(pp.foreground, 0.05)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
                   border.width: 1
-                  border.color: Commons.Util.alpha(pp.foreground, 0.12)
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
 
                   Text {
                     anchors.fill: parent
@@ -676,12 +676,12 @@ import "../PanelStub.js" as PanelStub
                     anchors.rightMargin: Style.space(4)
                     textFormat: Text.PlainText
                     text: procRow.netUpKb >= 0 && procRow.netUpKb > 0
-                      ? "\u2191 " + pp.rateKb(procRow.netUpKb) : "\u2014"
+                      ? "\u2191 " + procColumn.pp.rateKb(procRow.netUpKb) : "\u2014"
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     color: procRow.netUpKb >= 0 && procRow.netUpKb > 0
-                      ? pp.writeColour : Commons.Util.alpha(pp.foreground, 0.75)
-                    font.family: pp.fontFamily
+                      ? procColumn.pp.writeColour : Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
@@ -707,8 +707,8 @@ import "../PanelStub.js" as PanelStub
                 text: procColumn.selectedKey === "" ? "" : strings.t("proc.selected")
                   .arg(procColumn.selectedName())
                 elide: Text.ElideRight
-                color: Commons.Util.alpha(pp.foreground, 0.65)
-                font.family: pp.fontFamily
+                color: Commons.Util.alpha(procColumn.pp.foreground, 0.65)
+                font.family: procColumn.pp.fontFamily
                 font.pixelSize: Style.font.caption
               }
 
@@ -717,8 +717,8 @@ import "../PanelStub.js" as PanelStub
                 height: Style.space(24)
                 text: strings.t("proc.endTask")
                 fontSize: Style.font.caption
-                foreground: pp.foreground
-                fontFamily: pp.fontFamily
+                foreground: procColumn.pp.foreground
+                fontFamily: procColumn.pp.fontFamily
                 bordered: true
                 enabled: procColumn.selectedKey !== ""
                 onClicked: {
@@ -732,8 +732,8 @@ import "../PanelStub.js" as PanelStub
                 height: Style.space(24)
                 text: strings.t("proc.forceEnd")
                 fontSize: Style.font.caption
-                foreground: pp.urgent
-                fontFamily: pp.fontFamily
+                foreground: procColumn.pp.urgent
+                fontFamily: procColumn.pp.fontFamily
                 bordered: true
                 visible: procColumn.armedKey === procColumn.selectedKey
                   && procColumn.selectedAlive
@@ -767,7 +767,7 @@ import "../PanelStub.js" as PanelStub
                 width: parent.width
                 height: procScrollBar.thumbHeight
                 radius: width / 2
-                color: Commons.Util.alpha(pp.foreground, procScrollDrag.pressed ? 0.75 : 0.55)
+                color: Commons.Util.alpha(procColumn.pp.foreground, procScrollDrag.pressed ? 0.75 : 0.55)
                 y: (procScrollBar.height - height) * Math.max(0, Math.min(1,
                   procList.contentY / Math.max(1, procScrollBar.contentHeight - procList.height)))
               }
@@ -798,8 +798,8 @@ import "../PanelStub.js" as PanelStub
             width: parent.width
             textFormat: Text.PlainText
             text: strings.t("proc.killHint")
-            color: Commons.Util.alpha(pp.foreground, 0.55)
-            font.family: pp.fontFamily
+            color: Commons.Util.alpha(procColumn.pp.foreground, 0.55)
+            font.family: procColumn.pp.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
           }
