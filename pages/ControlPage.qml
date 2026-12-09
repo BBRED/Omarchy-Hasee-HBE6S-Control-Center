@@ -5,12 +5,13 @@ import qs.Ui
 import "../components"
 import "../PanelStub.js" as PanelStub
 
-Item {
+Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
   width: parent.width
+  spacing: Style.space(8)
 
         Column {
           width: parent.width
