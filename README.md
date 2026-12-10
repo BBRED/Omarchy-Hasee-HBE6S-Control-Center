@@ -382,14 +382,11 @@ bridge 在发送报文之前会重新校验每个字段和范围。
 
 ```bash
 ./sysstat --self-test        # injected GPU records, EC fixtures, bridge state, ec-command, disk / network / process samples, markup
-node test/model.js           # payload validation, nullability, roles, control-center, lighting, disk / memory / process rows, markup
 python3 ec-bridge --self-test    # port and HID protocols, the whitelist, report pacing, retired reports, light-request validation, published JSON
-test/proc-kill.sh            # SIGTERM → SIGKILL, the PID 1 / kernel-thread / other-user refusals, and --check
 ```
 
 bridge 的自测用一个假件替换端口层，因此协议覆盖无需 root、也不会触碰真实
-的 EC。`test/proc-kill.sh` 只针对它自己启动的进程运行并清理它们，因此同样
-不需要 root。
+的 EC。
 
 ## 备注
 
