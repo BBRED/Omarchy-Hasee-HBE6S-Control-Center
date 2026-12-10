@@ -23,7 +23,7 @@ import "../PanelStub.js" as PanelStub
           }
 
           GroupBox {
-              panel: panel
+              panel: pageRoot.panel
             width: parent.width
 
             Row {
@@ -44,7 +44,7 @@ import "../PanelStub.js" as PanelStub
                   fontFamily: pageRoot.pp.fontFamily
                   width: (zoneRow.width - zoneRow.spacing * 2) / 3
                   active: pageRoot.pp.lightZone === modelData.zone
-                  onClicked: panel.lightZone = modelData.zone
+                  onClicked: pageRoot.pp.lightZone = modelData.zone
                 }
               }
             }
@@ -175,19 +175,19 @@ import "../PanelStub.js" as PanelStub
             }
 
             ToggleRow {
-                panel: panel
+                panel: pageRoot.panel
               label: strings.t("light.kbdled")
               value: pageRoot.pp.kbdledState === 1
               helpText: strings.t("light.kbdledHint")
               onToggled: {
                 var turningOn = pageRoot.pp.kbdledState !== 1
-                panel.kbdledOverride = turningOn ? 1 : 0
+                pageRoot.pp.kbdledOverride = turningOn ? 1 : 0
                 pageRoot.pp.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
               }
             }
 
             ToggleRow {
-                panel: panel
+                panel: pageRoot.panel
               glyph: "\uf17a"   // the Windows key
               label: "键"
               onText: strings.t("light.winlockOn")
@@ -195,7 +195,7 @@ import "../PanelStub.js" as PanelStub
               value: pageRoot.pp.winlockState === 1
               onToggled: {
                 var turningOn = pageRoot.pp.winlockState !== 1
-                panel.winlockOverride = turningOn ? 1 : 0
+                pageRoot.pp.winlockOverride = turningOn ? 1 : 0
                 pageRoot.pp.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
               }
             }
