@@ -1,34 +1,35 @@
-# Page folders
+# 页面文件夹
 
-Every page owns its own collection. A page folder is:
+每个页面拥有自己的采集逻辑。一个页面文件夹是：
 
 ```text
 pages/<Name>/
-  <Name>Page.qml       # the visible page
-  <Name>Probe.qml      # the page-owned collector
-  <Name>Logic.js       # page-local derived state / helpers
-  components/          # page-local widgets only
+  <Name>Page.qml       # 页面本体
+  <Name>Probe.qml      # 页面自己的采集器
+  <Name>Logic.js       # 页面本地的派生状态 / 工具函数
+  components/          # 只放这个页面自己用的控件
 ```
 
-## Contract
+## 契约
 
-- The page root exposes `property var panel` and `property var keyCatcher`.
-- The page root exposes `property var stats`, fed by its own `<Name>Probe.qml`.
-- Page-specific data reads come from `pageRoot.stats.<slice>`, not `pageRoot.pp.<slice>`.
-- `pageRoot.pp` stays only for panel-level actions/settings/style (setTab, saveSetting, sendEcCommand, foreground, fontFamily, ...).
-- The probe is `active: pageRoot.visible && panel.opened`, so a hidden page never samples.
-- Cross-page UI widgets stay in `components/common/`; page-local widgets go in the page folder.
-- Do not import another page's folder. Pages do not talk to each other.
+- 页面根元素暴露 `property var panel` 和 `property var keyCatcher`。
+- 页面根元素暴露 `property var stats`，由它自己的 `<Name>Probe.qml` 供数。
+- 页面特定的数据读取来自 `pageRoot.stats.<slice>`，而非 `pageRoot.pp.<slice>`。
+- `pageRoot.pp` 仅保留给面板级动作/设置/样式（setTab、saveSetting、sendEcCommand、foreground、fontFamily 等）。
+- 采集器的 `active: pageRoot.visible && panel.opened`，因此隐藏的页面绝不会采样。
+- 跨页面的 UI 控件放在 `components/common/`；页面本地控件放在页面文件夹里。
+- 不要导入其他页面的文件夹。页面之间互不通信。
 
-## Registration
+## 注册
 
-`pages/qmldir` keeps one line per page, so the folder import in `PanelContent.qml` keeps resolving the page type:
+`pages/qmldir` 为每个页面保留一行，这样 `PanelContent.qml` 中的文件夹导入
+才能继续解析页面类型：
 
 ```qml
 CpuPage Cpu/CpuPage.qml
 ```
 
-and `PanelContent.qml` keeps one small block per page that mounts it on the shared card:
+而 `PanelContent.qml` 为每个页面保留一个小块，把它挂载到共享卡片上：
 
 ```qml
 CpuPage {
@@ -39,4 +40,5 @@ CpuPage {
 }
 ```
 
-Adding a page = new folder + one `qmldir` line + one mount block. Removing a page = delete the folder and the two lines.
+添加一个页面 = 新文件夹 + 一行 `qmldir` + 一个挂载块。删除一个页面 = 删掉
+文件夹和那两行。
