@@ -151,7 +151,7 @@ import "ProcessLogic.js" as ProcessLogic
           }
 
           function syncProcModel() {
-            var rows = sortedProcs
+            var rows = displayRows
             // Whether the view is parked at the end, read before the model
             // changes: layout after the change nudges contentY, which would
             // otherwise look like the user scrolled away from the bottom.
