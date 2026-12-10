@@ -59,43 +59,10 @@ Panel {
   // The probe groups sysstat knows how to leave out.
   readonly property var allProbeGroups: ["cpu", "gpu", "fan", "memory", "disk",
     "net", "battery", "display", "ec", "procs", "ports"]
-  // What each page draws. 0 overview, 1 CPU, 2 GPU, 3 memory, 4 disk,
-  // 5 network, 6 processes, 7 keyboard, 8 battery, 9 control center,
-  // 10 settings (which draws only the fan reader's state), 11 ports.
-  readonly property var tabProbeGroups: ({
-    0: ["cpu", "gpu", "fan", "memory", "disk", "net", "battery"],
-    1: ["cpu"],
-    2: ["gpu", "ec"],
-    3: ["memory"],
-    4: ["disk"],
-    5: ["net"],
-    6: ["cpu", "procs"],
-    7: ["ec"],
-    8: ["battery", "ec"],
-    9: ["ec", "display"],
-    10: ["fan"],
-    11: ["ports"]
-  })
-  // What the bar's readout actually shows, switch by switch. With every switch
-  // off this is empty and a poll reads nothing at all.
-  readonly property var barProbeGroups: {
-    var groups = []
-    if (root.barCpu || root.barCpuTemp) groups.push("cpu")
-    if (root.barGpu || root.barGpuTemp) groups.push("gpu")
-    if (root.barFan) groups.push("fan")
-    if (root.barMemory) groups.push("memory")
-    if (root.barNetwork) groups.push("net")
-    return groups
-  }
-  readonly property var probeGroups: {
-    var need = root.barProbeGroups.slice()
-    if (!root.opened) return need
-    var page = tabProbeGroups[root.tab]
-    if (!page) return need
-    for (var i = 0; i < page.length; i++)
-      if (need.indexOf(page[i]) === -1) need.push(page[i])
-    return need
-  }
+  // Pages and the bar own their collectors; the panel only samples the
+  // slices its own chrome and overrides need (control-center state, display
+  // mode and the read-failed banner).
+  readonly property var probeGroups: ["ec", "display"]
   readonly property string probeSkip: {
     var skip = []
     for (var i = 0; i < allProbeGroups.length; i++)
@@ -170,12 +137,9 @@ Panel {
   readonly property var procs: stats && Array.isArray(stats.procs) ? stats.procs : []
   // The load average of the last 60 polls: [1 min, 5 min, 15 min] per sample,
   // which is what the load chart draws.
-  property var loadHistory: []
   // I/O and network samples keyed by drive / interface name. These live on the
   // root because the overview repeaters rebuild their delegates on every poll;
   // a delegate cannot hold a series long enough to draw a line.
-  property var driveIoHistory: ({})
-  property var netRateHistory: ({})
   // The busiest read or write seen on any drive so far, which is the scale the
   // per-drive I/O bars use; it starts at 100 MB/s so light traffic is still
   // visible and grows to whatever the machine actually does.
@@ -470,27 +434,6 @@ Panel {
 
   function memoryText() { return readoutLib.memoryText(root, strings) }
 
-  // ---------------------------------------------------------------- mark
-
-  readonly property bool cpuUsageShown: root.barCpu && root.cpu !== null && root.cpu.usage !== null
-  readonly property bool cpuTempShown: root.barCpuTemp && root.cpu !== null && root.cpu.temp !== null
-  readonly property bool gpuUsageShown: root.barGpu && root.gpu !== null && root.gpu.usage !== null
-  readonly property bool gpuTempShown: root.barGpuTemp && root.gpu !== null && root.gpu.temp !== null
-  // The two components can be switched off on their own from the settings page.
-  readonly property bool barCpu: setting("barShowCpu", true) !== false
-  readonly property bool barGpu: setting("barShowGpu", true) !== false
-  readonly property bool barFan: setting("barShowFan", true) !== false
-  readonly property bool barMemory: setting("barShowMemory", true) !== false
-  readonly property bool barNetwork: setting("barShowNetwork", true) !== false
-  readonly property bool cpuGroupShown: cpuUsageShown || cpuTempShown
-  readonly property bool gpuGroupShown: gpuUsageShown || gpuTempShown
-  readonly property bool fanShown: barFan && root.fan !== null && typeof root.fan.rpm === "number"
-  readonly property bool memoryShown: barMemory && root.memory !== null && root.memory.usage !== null
-  readonly property bool netShown: barNetwork && root.net !== null
-    && (root.net.rxKb !== null || root.net.txKb !== null)
-  readonly property bool markShown: cpuGroupShown || gpuGroupShown || fanShown || memoryShown || netShown
-
-
   // A figure that is missing takes its column with it, so the two groups stay
   // together instead of showing a lone glyph.
   readonly property real groupSpacing: Style.space(9)
@@ -637,41 +580,6 @@ Panel {
         if (!root.sampled) root.readFailed = true
         return
       }
-      // The load chart needs history, so every sample is appended here; the
-      // chart itself only ever reads this array.
-      var load = parsed && parsed.cpu ? parsed.cpu.load : null
-      if (Array.isArray(load) && load.length === 3 && typeof load[0] === "number") {
-        var history = root.loadHistory.slice()
-        history.push([load[0], load[1], load[2]])
-        while (history.length > 60) history.shift()
-        root.loadHistory = history
-      }
-      // Append one sample per physical drive (read, write) and one per network
-      // interface (download, upload). Reassign the maps so bindings update.
-      var drives = parsed && parsed.disk && Array.isArray(parsed.disk.drives) ? parsed.disk.drives : []
-      var ioMap = {}
-      for (var oldDrive in root.driveIoHistory) ioMap[oldDrive] = root.driveIoHistory[oldDrive]
-      for (var d = 0; d < drives.length; d++) {
-        if (!drives[d] || !drives[d].name) continue
-        var driveSamples = (ioMap[drives[d].name] || []).slice()
-        driveSamples.push([drives[d].readMb || 0, drives[d].writeMb || 0])
-        while (driveSamples.length > 60) driveSamples.shift()
-        ioMap[drives[d].name] = driveSamples
-      }
-      root.driveIoHistory = ioMap
-
-      var ifaces = parsed && parsed.net && Array.isArray(parsed.net.interfaces) ? parsed.net.interfaces : []
-      var netMap = {}
-      for (var oldIface in root.netRateHistory) netMap[oldIface] = root.netRateHistory[oldIface]
-      for (var n = 0; n < ifaces.length; n++) {
-        if (!ifaces[n] || !ifaces[n].name) continue
-        var netSamples = (netMap[ifaces[n].name] || []).slice()
-        netSamples.push([ifaces[n].rxKb || 0, ifaces[n].txKb || 0])
-        while (netSamples.length > 60) netSamples.shift()
-        netMap[ifaces[n].name] = netSamples
-      }
-      root.netRateHistory = netMap
-
       // A fresh reading confirms or corrects what the buttons assumed. The
       // override stays until the bridge has actually applied the change, so a
       // sample taken before the 1.5 s bridge tick does not flip the button
