@@ -1,0 +1,12 @@
+module pages
+ControlPage 1.0 ControlPage.qml
+CpuPage 1.0 CpuPage.qml
+DiskPage 1.0 DiskPage.qml
+GpuPage 1.0 GpuPage.qml
+KeyboardPage 1.0 KeyboardPage.qml
+MemoryPage 1.0 MemoryPage.qml
+NetworkPage 1.0 NetworkPage.qml
+OverviewPage 1.0 OverviewPage.qml
+PortsPage 1.0 Ports/PortsPage.qml
+ProcessPage 1.0 ProcessPage.qml
+SettingsPage 1.0 SettingsPage.qml

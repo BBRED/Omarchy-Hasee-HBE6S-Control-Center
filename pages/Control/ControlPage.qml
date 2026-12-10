@@ -2,21 +2,33 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../PanelStub.js" as PanelStub
+import "ControlLogic.js" as ControlLogic
 
 Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // Page-owned collector: this page's slice of the machine, sampled only
+  // while the page is visible and the panel is open.
+  property var stats: probe.stats
+
+  ControlProbe {
+    id: probe
+    active: pageRoot.visible && pageRoot.pp.opened === true
+  }
+
   width: parent.width
   spacing: Style.space(8)
+  visible: pageRoot.pp.tab === 9
 
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 9 && pageRoot.pp.ec && pageRoot.pp.ec.oc !== null
+          visible: pageRoot.pp.tab === 9 && ControlLogic.gpuOverclockVisible(pageRoot.stats)
 
           PanelSectionHeader {
             text: strings.t("panel.gpu")
@@ -33,10 +45,10 @@ Column {
               id: ocToggle
               label: strings.t("cc.oc")
               helpText: strings.t("cc.ocHint")
-              value: !!pageRoot.pp.ec && pageRoot.pp.ec.oc !== null && pageRoot.pp.ec.oc.core > 0
+              value: ControlLogic.gpuOverclockOn(pageRoot.stats)
               onToggled: {
-                var turningOn = !(pageRoot.pp.ec && pageRoot.pp.ec.oc && pageRoot.pp.ec.oc.core > 0)
-                ecOverride.oc = { core: turningOn ? 100 : 0, mem: turningOn ? 400 : 0 }
+                var turningOn = !ControlLogic.gpuOverclockOn(pageRoot.stats)
+                pageRoot.pp.ecOverride.oc = { core: turningOn ? 100 : 0, mem: turningOn ? 400 : 0 }
                 pageRoot.pp.sendEcCommand(turningOn ? "oc-on" : "oc-off")
               }
             }
@@ -97,4 +109,3 @@ Column {
           }
         }
 }
-

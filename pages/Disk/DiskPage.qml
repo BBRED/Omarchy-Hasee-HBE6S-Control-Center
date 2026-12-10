@@ -2,14 +2,32 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../PanelStub.js" as PanelStub
+import "DiskLogic.js" as DiskLogic
 
         Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // The page's own reading, fed by its collector below; page-specific data
+  // reads come from here, `pp` stays for panel-level actions and style.
+  property var stats: diskProbe.stats
+  // Drive IO history kept on the root: delegates are rebuilt each poll.
+  property var driveIoHistory: ({})
+
+  DiskProbe {
+    id: diskProbe
+    active: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
+    intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3
+    onStatsChanged: pageRoot.driveIoHistory = DiskLogic.appendIoHistory(
+      pageRoot.driveIoHistory,
+      pageRoot.stats && pageRoot.stats.disk && Array.isArray(pageRoot.stats.disk.drives)
+        ? pageRoot.stats.disk.drives : [])
+  }
+
           width: parent.width
           spacing: Style.space(8)
           visible: pageRoot.pp.tab === 4
@@ -25,15 +43,15 @@ import "../PanelStub.js" as PanelStub
           // One card per physical drive: usage bar, read / write rates and
           // the chart, the same shape the overview uses.
           Repeater {
-            model: pageRoot.pp.disk && pageRoot.pp.disk.drives ? pageRoot.pp.disk.drives : []
+            model: pageRoot.stats && pageRoot.stats.disk && pageRoot.stats.disk.drives ? pageRoot.stats.disk.drives : []
 
             CardBox {
                 panel: panel
               id: diskDriveBlock
               required property var modelData
 
-              readonly property var ioHistory: pageRoot.pp.driveIoHistory[diskDriveBlock.modelData.name] || []
-              readonly property var mount: pageRoot.pp.mountForDrive(modelData.name)
+              readonly property var ioHistory: DiskLogic.ioHistory(pageRoot.driveIoHistory, diskDriveBlock.modelData.name)
+              readonly property var mount: DiskLogic.mountForDrive(pageRoot.stats, modelData.name)
 
               Meter {
                   panel: panel

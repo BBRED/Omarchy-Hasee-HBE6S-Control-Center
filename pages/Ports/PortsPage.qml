@@ -2,14 +2,32 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../PanelStub.js" as PanelStub
+import "PortsLogic.js" as PortsLogic
 
         Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // The page's own sample of the machine, from its own collector. The page
+  // reads its port and socket data from here; `pp` stays for panel-level
+  // actions, settings and style.
+  property var stats: probe.stats
+  readonly property var portList: stats && Array.isArray(stats.ports) ? stats.ports : []
+
+  // The sockets on the chassis, as the user drew them in the panel's settings.
+  readonly property var portMap: pp.portMap
+
+  PortsProbe {
+    id: probe
+    page: pageRoot
+    panel: pageRoot.pp
+  }
+
+        Column {
           width: parent.width
           spacing: Style.space(8)
           visible: pageRoot.pp.tab === 11
@@ -24,7 +42,7 @@ import "../PanelStub.js" as PanelStub
 
           // One box per region of the chassis, its name above the frame.
           Repeater {
-            model: pageRoot.pp.portRegions
+            model: PortsLogic.regions()
 
             Item {
               required property var modelData
@@ -32,8 +50,8 @@ import "../PanelStub.js" as PanelStub
               width: parent.width
               height: regionColumn.implicitHeight + Style.space(10)
 
-              readonly property var entries: pageRoot.pp.regionPorts(modelData)
-              readonly property var regionData: pageRoot.pp.regionRows(modelData)
+              readonly property var entries: PortsLogic.regionPorts(pageRoot.portMap, modelData)
+              readonly property var regionData: PortsLogic.regionRows(pageRoot.portList, pageRoot.portMap, modelData)
 
               Column {
                 id: regionColumn
@@ -144,7 +162,7 @@ import "../PanelStub.js" as PanelStub
           GroupBox {
               panel: panel
             width: parent.width
-            visible: pageRoot.pp.unmappedSockets.length > 0
+            visible: PortsLogic.unmappedSockets(pageRoot.portList, pageRoot.portMap).length > 0
 
             Text {
               textFormat: Text.PlainText
@@ -155,7 +173,7 @@ import "../PanelStub.js" as PanelStub
             }
 
             Repeater {
-              model: pageRoot.pp.unmappedSockets
+              model: PortsLogic.unmappedSockets(pageRoot.portList, pageRoot.portMap)
 
               Column {
                 required property var modelData
@@ -171,7 +189,7 @@ import "../PanelStub.js" as PanelStub
                 }
 
                 Repeater {
-                  model: pageRoot.pp.socketDevices(modelData)
+                  model: PortsLogic.socketDevices(pageRoot.portList, modelData)
 
                   StatRow {
                       panel: panel

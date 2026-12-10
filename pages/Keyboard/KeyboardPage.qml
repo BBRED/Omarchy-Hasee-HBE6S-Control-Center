@@ -2,14 +2,25 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../PanelStub.js" as PanelStub
+import "KeyboardLogic.js" as Logic
 
         Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // Page-owned collector: this page's slice of the machine, sampled only
+  // while the page is visible and the panel is open.
+  readonly property var stats: probe.stats
+
+  KeyboardProbe {
+    id: probe
+    active: pageRoot.visible && pageRoot.pp.opened === true
+  }
+
           width: parent.width
           spacing: Style.space(8)
           visible: pageRoot.pp.tab === 7 && pageRoot.pp.ec !== null
@@ -30,10 +41,10 @@ import "../PanelStub.js" as PanelStub
               id: zoneRow
               width: parent.width
               spacing: Style.space(6)
-              visible: pageRoot.pp.lightZones.length > 0
+              visible: Logic.lightZones(pageRoot.stats).length > 0
 
               Repeater {
-                model: pageRoot.pp.lightZones
+                model: Logic.lightZones(pageRoot.stats)
                 Button {
                   required property var modelData
                   height: Style.spacing.controlHeight
@@ -53,7 +64,7 @@ import "../PanelStub.js" as PanelStub
               id: effectRow
               width: parent.width
               spacing: Style.space(3)
-              visible: pageRoot.pp.lightZones.length > 0
+              visible: Logic.lightZones(pageRoot.stats).length > 0
 
               readonly property real cellWidth: (width - spacing * 7) / 8
 
@@ -82,7 +93,7 @@ import "../PanelStub.js" as PanelStub
               id: brightnessRow
               width: parent.width
               spacing: Style.space(6)
-              visible: pageRoot.pp.lightZones.length > 0
+              visible: Logic.lightZones(pageRoot.stats).length > 0
 
               readonly property real cellWidth: (width - spacing * 2) / 3
 
@@ -111,7 +122,7 @@ import "../PanelStub.js" as PanelStub
               id: colourRow
               width: parent.width
               spacing: Style.space(4)
-              visible: pageRoot.pp.lightZones.length > 0
+              visible: Logic.lightZones(pageRoot.stats).length > 0
 
               readonly property real cellWidth: (width - spacing * 5) / 6
 
@@ -177,10 +188,10 @@ import "../PanelStub.js" as PanelStub
             ToggleRow {
                 panel: pageRoot.panel
               label: strings.t("light.kbdled")
-              value: pageRoot.pp.kbdledState === 1
+              value: Logic.kbdledState(pageRoot.stats, pageRoot.pp.kbdledOverride) === 1
               helpText: strings.t("light.kbdledHint")
               onToggled: {
-                var turningOn = pageRoot.pp.kbdledState !== 1
+                var turningOn = Logic.kbdledState(pageRoot.stats, pageRoot.pp.kbdledOverride) !== 1
                 pageRoot.pp.kbdledOverride = turningOn ? 1 : 0
                 pageRoot.pp.sendEcCommand(turningOn ? "kbdled-on" : "kbdled-off")
               }
@@ -192,9 +203,9 @@ import "../PanelStub.js" as PanelStub
               label: "键"
               onText: strings.t("light.winlockOn")
               offText: strings.t("light.winlockOff")
-              value: pageRoot.pp.winlockState === 1
+              value: Logic.winlockState(pageRoot.stats, pageRoot.pp.winlockOverride) === 1
               onToggled: {
-                var turningOn = pageRoot.pp.winlockState !== 1
+                var turningOn = Logic.winlockState(pageRoot.stats, pageRoot.pp.winlockOverride) !== 1
                 pageRoot.pp.winlockOverride = turningOn ? 1 : 0
                 pageRoot.pp.sendEcCommand(turningOn ? "winlock-on" : "winlock-off")
               }
@@ -204,16 +215,16 @@ import "../PanelStub.js" as PanelStub
             // bridge latches on the first error and stops writing for good.
             Text {
               width: parent.width
-              visible: !!(pageRoot.pp.lighting && pageRoot.pp.lighting.blocked)
+              visible: !!(Logic.lighting(pageRoot.stats) && Logic.lighting(pageRoot.stats).blocked)
               textFormat: Text.PlainText
-              text: pageRoot.pp.lighting && pageRoot.pp.lighting.blocked
-                ? strings.t("light.blocked").arg(pageRoot.pp.lighting.blocked) : ""
+              text: Logic.lighting(pageRoot.stats) && Logic.lighting(pageRoot.stats).blocked
+                ? strings.t("light.blocked").arg(Logic.lighting(pageRoot.stats).blocked) : ""
               color: pageRoot.pp.urgent
               font.family: pageRoot.pp.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
             }
 
-        
+
           }
         }

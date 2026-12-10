@@ -2,15 +2,40 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../Model.js" as Model
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../Model.js" as Model
+import "../../PanelStub.js" as PanelStub
+import "CpuLogic.js" as CpuLogic
 
         Column {
   id: pageRoot
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+
+  // Page-owned collector: this page's slice of the machine, sampled only
+  // while the page is visible and the panel is open.
+  readonly property var stats: probe.stats
+  // The cpu slice of the reading, or null before the first successful poll.
+  readonly property var cpu: pageRoot.stats ? pageRoot.stats.cpu : null
+  // Per-logical-CPU usage, 0..100 each; the chart uses one bar per entry.
+  readonly property var perCore: CpuLogic.perCore(pageRoot.stats)
+  // The load average of the last 60 polls: [1 min, 5 min, 15 min] per sample,
+  // which is what the load chart draws. Owned by this page now, fed from its
+  // own probe instead of the panel's shared store.
+  property var loadHistory: []
+
+  // Latest 1-minute load from the rolling history.
+  function load1() { return CpuLogic.load1(pageRoot.loadHistory) }
+
+  CpuProbe {
+    id: probe
+    active: pageRoot.visible && pageRoot.pp.opened === true
+    onStatsChanged: {
+      var next = CpuLogic.appendLoadSample(pageRoot.loadHistory, pageRoot.stats)
+      if (next !== pageRoot.loadHistory) pageRoot.loadHistory = next
+    }
+  }
           width: parent.width
           spacing: Style.space(8)
           visible: pageRoot.pp.tab === 1
@@ -35,35 +60,35 @@ import "../PanelStub.js" as PanelStub
             CardBox {
                 panel: panel
               width: visible
-                ? (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.temp !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.cpu !== null && pageRoot.cpu.temp !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.temp !== null
+              visible: pageRoot.cpu !== null && pageRoot.cpu.temp !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.temperature")
-                value: pageRoot.pp.cpu && pageRoot.pp.cpu.temp !== null ? pageRoot.pp.celsius(pageRoot.pp.cpu.temp) : ""
-                fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.temp : null, 100)
-                fillColor: heatColor(pageRoot.pp.cpu ? pageRoot.pp.cpu.temp : null, 80, 90)
+                value: pageRoot.cpu && pageRoot.cpu.temp !== null ? pageRoot.pp.celsius(pageRoot.cpu.temp) : ""
+                fraction: fill(pageRoot.cpu ? pageRoot.cpu.temp : null, 100)
+                fillColor: heatColor(pageRoot.cpu ? pageRoot.cpu.temp : null, 80, 90)
               }
             }
 
             CardBox {
                 panel: panel
               width: visible
-                ? (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.freqCur !== null ? parent.cellWidth : parent.width)
+                ? (pageRoot.cpu !== null && pageRoot.cpu.freqCur !== null ? parent.cellWidth : parent.width)
                 : 0
-              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.freqCur !== null
+              visible: pageRoot.cpu !== null && pageRoot.cpu.freqCur !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.frequency")
-                value: pageRoot.pp.cpu && pageRoot.pp.cpu.freqCur !== null
-                  ? numbered(pageRoot.pp.cpu.freqCur, 0)
-                    + (pageRoot.pp.cpu.freqMax !== null
-                      ? " / " + numbered(pageRoot.pp.cpu.freqMax, 0) : "") + " MHz"
+                value: pageRoot.cpu && pageRoot.cpu.freqCur !== null
+                  ? numbered(pageRoot.cpu.freqCur, 0)
+                    + (pageRoot.cpu.freqMax !== null
+                      ? " / " + numbered(pageRoot.cpu.freqMax, 0) : "") + " MHz"
                   : ""
-                fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.freqCur : null, pageRoot.pp.cpu && pageRoot.pp.cpu.freqMax !== null ? pageRoot.pp.cpu.freqMax : 1)
+                fraction: fill(pageRoot.cpu ? pageRoot.cpu.freqCur : null, pageRoot.cpu && pageRoot.cpu.freqMax !== null ? pageRoot.cpu.freqMax : 1)
               }
             }
           }
@@ -73,18 +98,18 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pageRoot.pp.perCore.length > 0 || (pageRoot.pp.cpu !== null && pageRoot.pp.cpu.usage !== null)
+            visible: pageRoot.perCore.length > 0 || (pageRoot.cpu !== null && pageRoot.cpu.usage !== null)
 
             Item {
               id: coreChart
               width: parent.width
-              height: pageRoot.pp.perCore.length > 0 ? Style.space(44) : 0
-              visible: pageRoot.pp.perCore.length > 0
+              height: pageRoot.perCore.length > 0 ? Style.space(44) : 0
+              visible: pageRoot.perCore.length > 0
               clip: true
 
               readonly property real gap: Style.space(2)
               readonly property real cellWidth: Math.max(1,
-                (width - gap * Math.max(0, pageRoot.pp.perCore.length - 1)) / Math.max(1, pageRoot.pp.perCore.length))
+                (width - gap * Math.max(0, pageRoot.perCore.length - 1)) / Math.max(1, pageRoot.perCore.length))
 
               Row {
                 anchors.left: parent.left
@@ -94,7 +119,7 @@ import "../PanelStub.js" as PanelStub
                 spacing: coreChart.gap
 
                 Repeater {
-                  model: pageRoot.pp.perCore
+                  model: pageRoot.perCore
 
                   Item {
                     required property var modelData
@@ -119,10 +144,10 @@ import "../PanelStub.js" as PanelStub
 
             Meter {
                 panel: panel
-              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.usage !== null
+              visible: pageRoot.cpu !== null && pageRoot.cpu.usage !== null
               label: strings.t("panel.usage")
-              value: pageRoot.pp.cpu && pageRoot.pp.cpu.usage !== null ? pageRoot.pp.percent(pageRoot.pp.cpu.usage) : ""
-              fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.usage : null, 100)
+              value: pageRoot.cpu && pageRoot.cpu.usage !== null ? pageRoot.pp.percent(pageRoot.cpu.usage) : ""
+              fraction: fill(pageRoot.cpu ? pageRoot.cpu.usage : null, 100)
             }
           }
 
@@ -132,20 +157,20 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pageRoot.pp.loadHistory.length > 1
+            visible: pageRoot.loadHistory.length > 1
 
             Canvas {
               id: loadChart
               width: parent.width
-              height: pageRoot.pp.loadHistory.length > 1 ? Style.space(72) : 0
-              visible: pageRoot.pp.loadHistory.length > 1
+              height: pageRoot.loadHistory.length > 1 ? Style.space(72) : 0
+              visible: pageRoot.loadHistory.length > 1
 
               onPaint: {
                 var ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
-                var samples = pageRoot.pp.loadHistory
+                var samples = pageRoot.loadHistory
                 if (samples.length < 2) return
-                var cap = pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? Math.max(1, pageRoot.pp.cpu.cores) : 1
+                var cap = pageRoot.cpu && pageRoot.cpu.cores ? Math.max(1, pageRoot.cpu.cores) : 1
                 var top = 2
                 var bottom = height - 10
                 var usable = bottom - top
@@ -201,7 +226,7 @@ import "../PanelStub.js" as PanelStub
               }
 
               Connections {
-                target: root
+                target: pageRoot
                 function onLoadHistoryChanged() { loadChart.requestPaint() }
               }
             }
@@ -210,26 +235,26 @@ import "../PanelStub.js" as PanelStub
             // same current / max pattern the other meters use.
             Meter {
                 panel: panel
-              visible: pageRoot.pp.loadHistory.length > 0
+              visible: pageRoot.loadHistory.length > 0
               label: strings.t("panel.load")
-              value: pageRoot.pp.loadHistory.length > 0 && pageRoot.pp.cpu && pageRoot.pp.cpu.cores !== null
-                ? numbered(load1(), 2) + " / " + numbered(pageRoot.pp.cpu.cores, 0)
-                : pageRoot.pp.loadHistory.length > 0 ? numbered(load1(), 2) : ""
-              split: pageRoot.pp.loadHistory.length > 0 && pageRoot.pp.cpu && pageRoot.pp.cpu.cores
-                ? pageRoot.pp.percent(load1() / pageRoot.pp.cpu.cores * 100) : ""
-              fraction: fill(load1(), pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores : 1)
+              value: pageRoot.loadHistory.length > 0 && pageRoot.cpu && pageRoot.cpu.cores !== null
+                ? numbered(load1(), 2) + " / " + numbered(pageRoot.cpu.cores, 0)
+                : pageRoot.loadHistory.length > 0 ? numbered(load1(), 2) : ""
+              split: pageRoot.loadHistory.length > 0 && pageRoot.cpu && pageRoot.cpu.cores
+                ? pageRoot.pp.percent(load1() / pageRoot.cpu.cores * 100) : ""
+              fraction: fill(load1(), pageRoot.cpu && pageRoot.cpu.cores ? pageRoot.cpu.cores : 1)
               fillColor: heatColor(load1(),
-                pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores * 0.5 : 1,
-                pageRoot.pp.cpu && pageRoot.pp.cpu.cores ? pageRoot.pp.cpu.cores * 0.9 : 1)
+                pageRoot.cpu && pageRoot.cpu.cores ? pageRoot.cpu.cores * 0.5 : 1,
+                pageRoot.cpu && pageRoot.cpu.cores ? pageRoot.cpu.cores * 0.9 : 1)
             }
 
             // The numbers under the charts, in the same order as before.
             Text {
-              visible: pageRoot.pp.loadHistory.length > 0
+              visible: pageRoot.loadHistory.length > 0
               textFormat: Text.PlainText
               text: {
                 var _lang = strings.language
-                var last = pageRoot.pp.loadHistory.length > 0 ? pageRoot.pp.loadHistory[pageRoot.pp.loadHistory.length - 1] : [0, 0, 0]
+                var last = pageRoot.loadHistory.length > 0 ? pageRoot.loadHistory[pageRoot.loadHistory.length - 1] : [0, 0, 0]
                 return strings.t("values.loadSeries")
                   .arg(numbered(last[0], 2)).arg(numbered(last[1], 2)).arg(numbered(last[2], 2))
               }
@@ -245,46 +270,46 @@ import "../PanelStub.js" as PanelStub
           CardBox {
               panel: panel
             width: parent.width
-            visible: pageRoot.pp.cpu !== null
-              && (pageRoot.pp.cpu.cores !== null || pageRoot.pp.cpu.power !== null
-                || pageRoot.pp.cpu.pl1 !== null || pageRoot.pp.cpu.pl2 !== null
-                || pageRoot.pp.cpu.noTurbo !== null || pageRoot.pp.cpu.maxPerfPct !== null)
+            visible: pageRoot.cpu !== null
+              && (pageRoot.cpu.cores !== null || pageRoot.cpu.power !== null
+                || pageRoot.cpu.pl1 !== null || pageRoot.cpu.pl2 !== null
+                || pageRoot.cpu.noTurbo !== null || pageRoot.cpu.maxPerfPct !== null)
 
             StatRow {
                 panel: panel
-              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.cores !== null
+              visible: pageRoot.cpu !== null && pageRoot.cpu.cores !== null
               label: strings.t("panel.threads")
-              value: pageRoot.pp.cpu && pageRoot.pp.cpu.cores !== null ? numbered(pageRoot.pp.cpu.cores, 0) : ""
+              value: pageRoot.cpu && pageRoot.cpu.cores !== null ? numbered(pageRoot.cpu.cores, 0) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pageRoot.pp.cpu !== null && pageRoot.pp.cpu.power !== null
+              visible: pageRoot.cpu !== null && pageRoot.cpu.power !== null
               label: strings.t("panel.cpuPower")
-              value: pageRoot.pp.cpu && pageRoot.pp.cpu.power !== null ? watts(pageRoot.pp.cpu.power) : ""
+              value: pageRoot.cpu && pageRoot.cpu.power !== null ? watts(pageRoot.cpu.power) : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pageRoot.pp.cpu !== null && (pageRoot.pp.cpu.pl1 !== null || pageRoot.pp.cpu.pl2 !== null)
+              visible: pageRoot.cpu !== null && (pageRoot.cpu.pl1 !== null || pageRoot.cpu.pl2 !== null)
               label: strings.t("panel.powerLimits")
-              value: pageRoot.pp.cpu
+              value: pageRoot.cpu
                 ? strings.t("values.powerLimits")
-                    .arg(pageRoot.pp.cpu.pl1 !== null ? numbered(pageRoot.pp.cpu.pl1, 0) : "\u2014")
-                    .arg(pageRoot.pp.cpu.pl2 !== null ? numbered(pageRoot.pp.cpu.pl2, 0) : "\u2014")
+                    .arg(pageRoot.cpu.pl1 !== null ? numbered(pageRoot.cpu.pl1, 0) : "\u2014")
+                    .arg(pageRoot.cpu.pl2 !== null ? numbered(pageRoot.cpu.pl2, 0) : "\u2014")
                 : ""
             }
 
             StatRow {
                 panel: panel
-              visible: pageRoot.pp.cpu !== null && (pageRoot.pp.cpu.noTurbo !== null || pageRoot.pp.cpu.maxPerfPct !== null)
+              visible: pageRoot.cpu !== null && (pageRoot.cpu.noTurbo !== null || pageRoot.cpu.maxPerfPct !== null)
               label: strings.t("panel.turbo")
               value: {
                 var _lang = strings.language
-                if (!pageRoot.pp.cpu) return ""
-                var state = pageRoot.pp.cpu.noTurbo === true ? strings.t("panel.turboOff")
-                  : pageRoot.pp.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
-                var cap = pageRoot.pp.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(pageRoot.pp.cpu.maxPerfPct, 0)) : ""
+                if (!pageRoot.cpu) return ""
+                var state = pageRoot.cpu.noTurbo === true ? strings.t("panel.turboOff")
+                  : pageRoot.cpu.noTurbo === false ? strings.t("panel.turboOn") : ""
+                var cap = pageRoot.cpu.maxPerfPct !== null ? strings.t("values.cpuCap").arg(numbered(pageRoot.cpu.maxPerfPct, 0)) : ""
                 if (state !== "" && cap !== "") return state + " \u00b7 " + cap
                 return state !== "" ? state : cap
               }

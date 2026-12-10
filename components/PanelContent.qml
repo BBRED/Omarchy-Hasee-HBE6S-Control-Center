@@ -196,69 +196,6 @@ PanelKeyCatcher {
       keyCatcher: keyCatcher
     }
 
-    // ---------- Control center (the vendor app's modes and switches) ----
-    Column {
-      width: parent.width
-      spacing: Style.space(8)
-      visible: owner.ecWritable && owner.tab === 9
-
-      PanelSectionHeader {
-        text: i18n.t("cc.title")
-        foreground: owner.foreground
-        fontFamily: owner.fontFamily
-      }
-
-      GroupBox {
-          panel: owner
-        width: parent.width
-
-      Row {
-        id: modeRow
-        width: parent.width
-        spacing: Style.space(6)
-
-        readonly property real cellWidth: (width - spacing * 2) / 3
-
-        Repeater {
-          model: [1, 2, 3]
-          Button {
-            required property var modelData
-            width: modeRow.cellWidth
-            height: Style.spacing.controlHeight
-            text: modelData === 1 ? i18n.t("cc.office")
-              : modelData === 2 ? i18n.t("cc.gaming") : i18n.t("cc.turbo")
-            fontSize: Style.font.bodySmall
-            foreground: owner.foreground
-            fontFamily: owner.fontFamily
-            bordered: true
-            active: owner.ec && owner.ec.mode === modelData
-            enabled: modelData !== 3 || (owner.ec && owner.ec.power === 3)
-            opacity: enabled ? 1 : 0.4
-            tooltipText: modelData === 3 ? i18n.t("cc.turboNeedsAc") : ""
-            onClicked: owner.setThermalMode(modelData)
-          }
-        }
-      }
-
-      Text {
-        width: parent.width
-        visible: owner.ec && owner.ec.power !== 3
-        text: i18n.t("cc.turboNeedsAc")
-        color: Commons.Util.alpha(owner.foreground, 0.55)
-        font.family: owner.fontFamily
-        font.pixelSize: Style.font.caption
-        wrapMode: Text.WordWrap
-      }
-
-      ToggleRow {
-          panel: owner
-        label: i18n.t("cc.fanfull")
-        value: !!owner.ec && owner.ec.fanfull
-        onToggled: owner.toggleFanFull()
-      }
-
-      }
-    }
     // ---------- ControlPage ----------
     ControlPage {
       width: parent.width
@@ -267,70 +204,14 @@ PanelKeyCatcher {
       keyCatcher: keyCatcher
     }
 
-    // ---------- Battery ----------
-    Column {
+    // ---------- PowerPage ----------
+    PowerPage {
       width: parent.width
-      spacing: Style.space(8)
-      visible: owner.battery !== null && owner.tab === 8
-
-      PanelSeparator { foreground: owner.foreground }
-
-      PanelSectionHeader {
-        text: i18n.t("battery.title")
-        foreground: owner.foreground
-        fontFamily: owner.fontFamily
-      }
-
-      CardBox {
-          panel: owner
-        width: parent.width
-        visible: owner.battery !== null
-
-        Meter {
-            panel: owner
-          visible: owner.battery !== null
-          label: i18n.t("battery.level")
-          value: owner.battery ? owner.percent(owner.battery.capacity) : ""
-          split: owner.battery ? batteryStateText(owner.battery.state) : ""
-          fraction: owner.battery ? owner.battery.capacity / 100 : 0
-        }
-      }
-
-      CardBox {
-          panel: owner
-        width: parent.width
-        visible: owner.battery !== null
-
-        StatRow {
-            panel: owner
-          visible: owner.battery !== null && owner.battery.power !== null
-          label: i18n.t("battery.power")
-          value: owner.battery && owner.battery.power !== null ? watts(owner.battery.power) : ""
-        }
-
-        StatRow {
-            panel: owner
-          visible: owner.battery !== null && owner.battery.health !== null
-          label: i18n.t("battery.health")
-          value: owner.battery && owner.battery.health !== null ? numbered(owner.battery.health, 1) + "%" : ""
-        }
-
-        StatRow {
-            panel: owner
-          visible: owner.battery !== null && owner.battery.cycles !== null
-          label: i18n.t("battery.cycles")
-          value: owner.battery && owner.battery.cycles !== null ? numbered(owner.battery.cycles, 0) : ""
-        }
-
-        // Where the machine gets its power: the adapter or the pack.
-        StatRow {
-            panel: owner
-          visible: owner.ec !== null
-          label: i18n.t("cc.power")
-          value: owner.ec && owner.ec.power === 3 ? i18n.t("cc.adapter") : i18n.t("cc.battery")
-        }
-      }
+      visible: owner.tab === 8
+      panel: owner
+      keyCatcher: keyCatcher
     }
+
     // ---------- DiskPage ----------
     DiskPage {
       width: parent.width

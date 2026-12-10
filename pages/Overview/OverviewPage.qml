@@ -2,8 +2,9 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "../components"
-import "../PanelStub.js" as PanelStub
+import "../../components"
+import "../../PanelStub.js" as PanelStub
+import "OverviewLogic.js" as OverviewLogic
 
         Column {
   id: pageRoot
@@ -11,11 +12,31 @@ import "../PanelStub.js" as PanelStub
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
 
+  // The page's own slice of the machine, collected by its probe. Only groups
+  // the page draws are sampled, and only while the page shows and the panel
+  // is open.
+  readonly property var stats: probe.stats
+
+  // Charts read history kept on the page root: delegates are rebuilt each
+  // poll, so the series cannot live on them.
+  property var driveIoHistory: ({})
+  property var netRateHistory: ({})
+
+  OverviewProbe {
+    id: probe
+    active: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
+    onStatsChanged: {
+      var histories = OverviewLogic.updateHistories(pageRoot.stats, pageRoot.driveIoHistory, pageRoot.netRateHistory)
+      pageRoot.driveIoHistory = histories.io
+      pageRoot.netRateHistory = histories.net
+    }
+  }
+
   // Page-level bindings evaluated by the Column itself: they re-run when pp
   // switches from the creation-time stub to the real panel.
-  readonly property bool netFallbackVisible: !pageRoot.pp.net || !pageRoot.pp.net.interfaces || pageRoot.pp.net.interfaces.length === 0
-  readonly property string netFallbackValue: pageRoot.pp.rateKb(pageRoot.pp.net ? pageRoot.pp.net.rxKb : null) + " / "
-    + pageRoot.pp.rateKb(pageRoot.pp.net ? pageRoot.pp.net.txKb : null)
+  readonly property bool netFallbackVisible: !pageRoot.stats || !pageRoot.stats.net || !pageRoot.stats.net.interfaces || pageRoot.stats.net.interfaces.length === 0
+  readonly property string netFallbackValue: pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.rxKb : null) + " / "
+    + pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.txKb : null)
   property bool ready: false
   Component.onCompleted: pageRoot.ready = true
           width: parent.width
@@ -41,14 +62,14 @@ import "../PanelStub.js" as PanelStub
                 id: cpuCard
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pageRoot.pp.cpu !== null
+              visible: pageRoot.stats !== null && pageRoot.stats.cpu !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.cpu")
-                value: pageRoot.pp.cpu && pageRoot.pp.cpu.usage !== null ? pageRoot.pp.percent(pageRoot.pp.cpu.usage) : ""
-                split: pageRoot.pp.cpu && pageRoot.pp.cpu.temp !== null ? pageRoot.pp.degree(pageRoot.pp.cpu.temp) : ""
-                fraction: fill(pageRoot.pp.cpu ? pageRoot.pp.cpu.usage : null, 100)
+                value: pageRoot.stats && pageRoot.stats.cpu && pageRoot.stats.cpu.usage !== null ? pageRoot.pp.percent(pageRoot.stats.cpu.usage) : ""
+                split: pageRoot.stats && pageRoot.stats.cpu && pageRoot.stats.cpu.temp !== null ? pageRoot.pp.degree(pageRoot.stats.cpu.temp) : ""
+                fraction: fill(pageRoot.stats && pageRoot.stats.cpu ? pageRoot.stats.cpu.usage : null, 100)
               }
             }
 
@@ -56,14 +77,14 @@ import "../PanelStub.js" as PanelStub
                 id: gpuCard
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pageRoot.pp.gpu !== null
+              visible: pageRoot.stats !== null && pageRoot.stats.gpu !== null
 
               Meter {
                   panel: panel
                 label: strings.t("panel.gpu")
-                value: pageRoot.pp.gpu && pageRoot.pp.gpu.usage !== null ? pageRoot.pp.percent(pageRoot.pp.gpu.usage) : ""
-                split: pageRoot.pp.gpu && pageRoot.pp.gpu.temp !== null ? pageRoot.pp.degree(pageRoot.pp.gpu.temp) : ""
-                fraction: fill(pageRoot.pp.gpu ? pageRoot.pp.gpu.usage : null, 100)
+                value: pageRoot.stats && pageRoot.stats.gpu && pageRoot.stats.gpu.usage !== null ? pageRoot.pp.percent(pageRoot.stats.gpu.usage) : ""
+                split: pageRoot.stats && pageRoot.stats.gpu && pageRoot.stats.gpu.temp !== null ? pageRoot.pp.degree(pageRoot.stats.gpu.temp) : ""
+                fraction: fill(pageRoot.stats && pageRoot.stats.gpu ? pageRoot.stats.gpu.usage : null, 100)
               }
             }
           }
@@ -73,51 +94,51 @@ import "../PanelStub.js" as PanelStub
           Row {
             width: parent.width
             spacing: Style.space(8)
-            visible: pageRoot.pp.fan !== null || pageRoot.pp.fan2 !== null
+            visible: pageRoot.stats !== null && (pageRoot.stats.fan !== null || pageRoot.stats.fan2 !== null)
 
             TileCard {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pageRoot.pp.fan !== null
-              label: fanMeterLabel(pageRoot.pp.fan, false)
-                + (pageRoot.pp.fan ? " \u00b7 " + fanMeterMode(pageRoot.pp.fan) : "")
-              value: pageRoot.pp.fan && typeof pageRoot.pp.fan.rpm === "number"
-                ? numbered(pageRoot.pp.fan.rpm, 0) + " / " + numbered(pageRoot.pp.fanMaxRpm, 0) : ""
-              fraction: pageRoot.pp.fan && typeof pageRoot.pp.fan.rpm === "number"
-                ? Math.max(0, Math.min(1, pageRoot.pp.fan.rpm / pageRoot.pp.fanMaxRpm)) : 0
+              visible: pageRoot.stats !== null && pageRoot.stats.fan !== null
+              label: pageRoot.stats !== null ? fanMeterLabel(pageRoot.stats.fan, false)
+                + (pageRoot.stats.fan ? " \u00b7 " + fanMeterMode(pageRoot.stats.fan) : "") : ""
+              value: pageRoot.stats && pageRoot.stats.fan && typeof pageRoot.stats.fan.rpm === "number"
+                ? numbered(pageRoot.stats.fan.rpm, 0) + " / " + numbered(pageRoot.pp.fanMaxRpm, 0) : ""
+              fraction: pageRoot.stats && pageRoot.stats.fan && typeof pageRoot.stats.fan.rpm === "number"
+                ? Math.max(0, Math.min(1, pageRoot.stats.fan.rpm / pageRoot.pp.fanMaxRpm)) : 0
             }
 
             TileCard {
                 panel: panel
               width: (parent.width - parent.spacing) / 2
-              visible: pageRoot.pp.fan2 !== null
-              label: fanMeterLabel(pageRoot.pp.fan2, true)
-                + (pageRoot.pp.fan2 ? " \u00b7 " + fanMeterMode(pageRoot.pp.fan2) : "")
-              value: pageRoot.pp.fan2 && typeof pageRoot.pp.fan2.rpm === "number"
-                ? numbered(pageRoot.pp.fan2.rpm, 0) + " / " + numbered(pageRoot.pp.fanMaxRpm, 0) : ""
-              fraction: pageRoot.pp.fan2 && typeof pageRoot.pp.fan2.rpm === "number"
-                ? Math.max(0, Math.min(1, pageRoot.pp.fan2.rpm / pageRoot.pp.fanMaxRpm)) : 0
+              visible: pageRoot.stats !== null && pageRoot.stats.fan2 !== null
+              label: pageRoot.stats !== null ? fanMeterLabel(pageRoot.stats.fan2, true)
+                + (pageRoot.stats.fan2 ? " \u00b7 " + fanMeterMode(pageRoot.stats.fan2) : "") : ""
+              value: pageRoot.stats && pageRoot.stats.fan2 && typeof pageRoot.stats.fan2.rpm === "number"
+                ? numbered(pageRoot.stats.fan2.rpm, 0) + " / " + numbered(pageRoot.pp.fanMaxRpm, 0) : ""
+              fraction: pageRoot.stats && pageRoot.stats.fan2 && typeof pageRoot.stats.fan2.rpm === "number"
+                ? Math.max(0, Math.min(1, pageRoot.stats.fan2.rpm / pageRoot.pp.fanMaxRpm)) : 0
             }
           }
 
           CardBox {
               panel: panel
             width: parent.width
-            visible: pageRoot.pp.memory !== null
+            visible: pageRoot.stats !== null && pageRoot.stats.memory !== null
 
             Meter {
                 panel: panel
               label: strings.t("panel.memory")
-              value: pageRoot.pp.memory && pageRoot.pp.memory.usage !== null ? pageRoot.pp.percent(pageRoot.pp.memory.usage) : ""
+              value: pageRoot.stats && pageRoot.stats.memory && pageRoot.stats.memory.usage !== null ? pageRoot.pp.percent(pageRoot.stats.memory.usage) : ""
               split: memoryText()
-              fraction: fill(pageRoot.pp.memory ? pageRoot.pp.memory.usage : null, 100)
+              fraction: fill(pageRoot.stats && pageRoot.stats.memory ? pageRoot.stats.memory.usage : null, 100)
             }
           }
 
           // Every physical drive by name and size, with that drive's own
           // read / write rate. The filesystem usage lives on the disk page.
           Repeater {
-            model: pageRoot.pp.disk && pageRoot.pp.disk.drives ? pageRoot.pp.disk.drives : []
+            model: pageRoot.stats && pageRoot.stats.disk && pageRoot.stats.disk.drives ? pageRoot.stats.disk.drives : []
 
             CardBox {
                 panel: panel
@@ -125,9 +146,9 @@ import "../PanelStub.js" as PanelStub
               required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
-              readonly property var ioHistory: pageRoot.pp.driveIoHistory[driveBlock.modelData.name] || []
+              readonly property var ioHistory: pageRoot.driveIoHistory[driveBlock.modelData.name] || []
 
-              readonly property var mount: pageRoot.pp.mountForDrive(modelData.name)
+              readonly property var mount: OverviewLogic.mountForDrive(pageRoot.stats, modelData.name)
 
               // The usage meter, memory-style: used / total opposite the drive
               // name, the bar beneath it.
@@ -172,7 +193,7 @@ import "../PanelStub.js" as PanelStub
           }
 
           Repeater {
-            model: pageRoot.pp.net && pageRoot.pp.net.interfaces ? pageRoot.pp.net.interfaces : []
+            model: pageRoot.stats && pageRoot.stats.net && pageRoot.stats.net.interfaces ? pageRoot.stats.net.interfaces : []
 
             CardBox {
                 panel: panel
@@ -180,7 +201,7 @@ import "../PanelStub.js" as PanelStub
               required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
-              readonly property var netHistory: pageRoot.pp.netRateHistory[netBlock.modelData.name] || []
+              readonly property var netHistory: pageRoot.netRateHistory[netBlock.modelData.name] || []
 
               StatRow {
                   panel: panel
