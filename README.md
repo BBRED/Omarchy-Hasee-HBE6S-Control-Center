@@ -4,9 +4,10 @@
 
 | Path | Purpose |
 |------|---------|
-| `Panel.qml` | Bar widget, root state, the panel windows and keyboard handling |
+| `Panel.qml` | Bar widget, root state, compatibility wrappers and keyboard handling |
 | `pages/` | One file per panel page (Overview, Cpu, Gpu, Memory, Disk, Network, Process, Keyboard, Power, Control, Settings, Ports) |
-| `components/` | Shared building blocks (Meter, CardBox, StatRow, ToggleRow, GroupBox, TileCard, LineChart, Mark*) |
+| `components/` | Shared building blocks (Meter, CardBox, StatRow, ToggleRow, GroupBox, TileCard, LineChart, Mark*), plus `PanelContent.qml` and `FloatingPanel.qml` |
+| `lib/` | Focused QML modules: `Format.qml` (formatting), `Readout.qml` (readout text), `Ports.qml` (port map), `Hardware.qml` (actions and worker processes) |
 | `service/` | EC and helper scripts (`ec-bridge`, `sysstat`, `proc-kill`, `ec-command`, `ec-fan-rpm`, `display-mode`, `light-set`, `install-fan-reader`) |
 | `Model.js` | Shared data model and formatting helpers |
 | `i18n/` | Translations (zh-CN, en) |

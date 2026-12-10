@@ -9,6 +9,7 @@ import qs.Ui
 import "Model.js" as Model
 import "components"
 import "pages"
+import "lib"
 
 // Bar readout for the machine: CPU and GPU usage and temperature at a glance,
 // with the full picture (fan speed, video memory, power draw, load) one click
@@ -24,6 +25,11 @@ Panel {
   // manageIpc: false so this panel can own the single IPC handler for the
   // target, which is also where the refresh method lives.
   manageIpc: false
+
+  Format { id: formatLib }
+  Readout { id: readoutLib }
+  Ports { id: portsLib }
+  Hardware { id: hardwareLib; panel: root }
 
   property var stats: ({})
   property bool sampled: false
@@ -221,81 +227,19 @@ Panel {
   readonly property string lightSetPath: decodePath(Qt.resolvedUrl("service/light-set"))
   readonly property string procKillPath: decodePath(Qt.resolvedUrl("service/proc-kill"))
 
-  function setLight(effect, brightness, r, g, b) {
-    var over = {}
-    var cur = root.lightCurrent || {}
-    over.effect = effect
-    over.brightness = brightness
-    over.r = r; over.g = g; over.b = b
-    over.speed = typeof cur.speed === "number" ? cur.speed : 3
-    over.zone = lightZone
-    var next = Object.assign({}, lightOverrides)
-    next[lightZone] = over
-    lightOverrides = next
-    sendLight(["bash", lightSetPath, String(lightZone), String(effect),
-      String(brightness), String(r), String(g), String(b), "3"])
-    root.refreshBurst()
-  }
+  function setLight(effect, brightness, r, g, b) { return hardwareLib.setLight(effect, brightness, r, g, b) }
 
-  function lightOff() {
-    // The off click must flip the button at once, and the override must match
-    // what the bridge will publish (brightness 0, colours kept) so it clears
-    // on confirmation instead of sticking forever.
-    var cur = root.lightCurrent || {}
-    var over = {}
-    over.effect = typeof cur.effect === "number" ? cur.effect : 0
-    over.brightness = 0
-    over.speed = typeof cur.speed === "number" ? cur.speed : 3
-    over.orientation = typeof cur.orientation === "number" ? cur.orientation : 0
-    over.r = typeof cur.r === "number" ? cur.r : 255
-    over.g = typeof cur.g === "number" ? cur.g : 186
-    over.b = typeof cur.b === "number" ? cur.b : 0
-    over.zone = lightZone
-    var next = Object.assign({}, lightOverrides)
-    next[lightZone] = over
-    lightOverrides = next
-    sendLight(["bash", lightSetPath, "off", String(lightZone)])
-    root.refreshBurst()
-  }
+  function lightOff() { return hardwareLib.lightOff() }
 
-  function lightOn() {
-    var cur = root.lightCurrent || {}
-    var effect = typeof cur.effect === "number" ? cur.effect : 0
-    var brightness = typeof cur.brightness === "number" && cur.brightness > 0
-      ? cur.brightness : 128
-    var r = typeof cur.r === "number" ? cur.r : 255
-    var g = typeof cur.g === "number" ? cur.g : 186
-    var b = typeof cur.b === "number" ? cur.b : 0
-    var over = {}
-    over.effect = effect
-    over.brightness = brightness
-    over.speed = typeof cur.speed === "number" ? cur.speed : 3
-    over.orientation = typeof cur.orientation === "number" ? cur.orientation : 0
-    over.r = r
-    over.g = g
-    over.b = b
-    over.zone = lightZone
-    var next = Object.assign({}, lightOverrides)
-    next[lightZone] = over
-    lightOverrides = next
-    sendLight(["bash", lightSetPath, String(root.lightZone), String(effect),
-      String(brightness), String(r), String(g), String(b), "3"])
-    root.refreshBurst()
-  }
+  function lightOn() { return hardwareLib.lightOn() }
 
-  function toggleLight() {
-    if (root.lightCurrent && root.lightCurrent.brightness > 0)
-      root.lightOff()
-    else
-      root.lightOn()
-  }
+  function toggleLight() { return hardwareLib.toggleLight() }
 
   // The kill button runs the helper rather than sending a signal from QML: it
   // refuses PID 1, kernel threads and other users' processes, and escalates
   // SIGTERM to SIGKILL only if the process is still there.
   // End-task queue: a grouped row ends several processes at once, and the
   // helper busy with one target holds the rest; onExited pumps the queue.
-  property var killQueue: []
 
   // Floating panel state: the popup can detach into a free window that
   // drags anywhere and pins above everything.
@@ -311,59 +255,22 @@ Panel {
   function detachFloating() { root.floating = true }
   function embedFloating() { root.floating = false }
 
-  function runKill(entry) {
-    killProc.command = entry.force
-      ? ["bash", procKillPath, "--force", String(entry.pid)]
-      : ["bash", procKillPath, String(entry.pid)]
-    killProc.running = true
-  }
+  function runKill(entry) { return hardwareLib.runKill(entry) }
 
-  function killProcess(pid, force) {
-    if (!pid || pid <= 1) return
-    var entry = { pid: pid, force: force === true }
-    if (killProc.running) { killQueue.push(entry); return }
-    runKill(entry)
-  }
+  function killProcess(pid, force) { return hardwareLib.killProcess(pid, force) }
 
   property string displayModeOverride: ""
-  function setDisplayMode(mode) {
-    displayModeOverride = mode
-    displayProc.command = ["bash", displayModePath, mode]
-    displayProc.running = true
-  }
+  function setDisplayMode(mode) { return hardwareLib.setDisplayMode(mode) }
 
-  function screenOff() {
-    let p = screenOffProc
-    if (p.running) return
-    // Hyprland 0.56's Lua API: dpms is a dispatcher object, so it has to go
-    // through hl.dispatch with {state=...}. "hyprctl dispatch dpms off" is a
-    // syntax error there and quietly does nothing.
-    p.command = ["hyprctl", "eval", "hl.dispatch(hl.dsp.dpms{action=\"off\"})"]
-    p.running = true
-  }
+  function screenOff() { return hardwareLib.screenOff() }
 
   // Actions go to the root bridge as a file name in the user's inbox; nothing
   // here runs as root and there is no password prompt.
-  function sendEcCommand(name) {
-    if (ecCmdProc.running) return
-    ecCmdProc.command = ["bash", ecCommandPath, name]
-    ecCmdProc.running = true
-    root.refreshBurst()
-  }
+  function sendEcCommand(name) { return hardwareLib.sendEcCommand(name) }
 
-  function setThermalMode(mode) {
-    if (!root.ecWritable) return
-    if (mode === 3 && root.ec && root.ec.power !== 3) return
-    ecOverride.mode = mode
-    sendEcCommand("mode-" + mode)
-  }
+  function setThermalMode(mode) { return hardwareLib.setThermalMode(mode) }
 
-  function toggleFanFull() {
-    if (!root.ec) return
-    var turningOn = !root.ec.fanfull
-    ecOverride.fanfull = turningOn
-    sendEcCommand(turningOn ? "fanfull-on" : "fanfull-off")
-  }
+  function toggleFanFull() { return hardwareLib.toggleFanFull() }
 
   // The sockets the machine reports, with what is plugged into each.
   readonly property var ports: stats && Array.isArray(stats.ports) ? stats.ports : []
@@ -375,38 +282,15 @@ Panel {
   readonly property var portMap: setting("portMap", ({}))
   readonly property var portRegions: ["left", "right", "rear"]
 
-  function regionName(region) {
-    var _lang = strings.language
-    if (region === "left") return strings.t("ports.left")
-    if (region === "right") return strings.t("ports.right")
-    return strings.t("ports.rear")
-  }
+  function regionName(region) { return portsLib.regionName(root, strings, region) }
 
-  function regionPorts(region) {
-    var list = portMap ? portMap[region] : null
-    return Array.isArray(list) ? list : []
-  }
+  function regionPorts(region) { return portsLib.regionPorts(root, strings, region) }
 
   // One region's rows: the entries with something on them keep their own
   // rows; the empty ones collapse into a single summary line, so a chassis
   // with many unused sockets does not fill the card with "not connected".
   // Each item is { entry, devices }.
-  function regionRows(region) {
-    var list = root.regionPorts(region)
-    var kept = []
-    var emptyNames = []
-    for (var i = 0; i < list.length; i++) {
-      var e = list[i]
-      var devices = e.usb && e.usb !== "" ? root.socketDevices(e.usb) : []
-      if (devices.length > 0 || root.portEntryConnected(e))
-        kept.push({ entry: e, devices: devices })
-      else if ((e.label || "") !== "USB")
-        // A bare "USB" entry adds nothing to the summary; it appears as its
-        // own row the moment something is plugged into it.
-        emptyNames.push(e.label || e.usb || e.display || e.ethernet || "")
-    }
-    return { kept: kept, emptyNames: emptyNames }
-  }
+  function regionRows(region) { return portsLib.regionRows(root, strings, region) }
 
   // Every socket the map names, so the list below can show the rest.
   readonly property var mappedSockets: {
@@ -444,161 +328,44 @@ Panel {
   }
 
   // The USB devices on a socket, from this sample.
-  function socketDevices(socket) {
-    var out = []
-    if (socket === "") return out
-    for (var i = 0; i < ports.length; i++) {
-      var p = ports[i]
-      if (p.kind === "usb" && p.socket === socket) out.push(p)
-    }
-    return out
-  }
+  function socketDevices(socket) { return portsLib.socketDevices(root, strings, socket) }
 
-  function portEntryConnected(entry) {
-    if (!entry) return false
-    if (entry.headset) {
-      for (var i = 0; i < ports.length; i++)
-        if (ports[i].kind === "headset") return ports[i].state === "connected"
-      return false
-    }
-    if (entry.usb && entry.usb !== "") return socketDevices(entry.usb).length > 0
-    if (entry.display && entry.display !== "") {
-      for (var i = 0; i < ports.length; i++)
-        if (ports[i].kind === "display" && ports[i].name === entry.display)
-          return ports[i].state === "connected"
-      return false
-    }
-    if (entry.ethernet && entry.ethernet !== "") {
-      for (var i = 0; i < ports.length; i++)
-        if (ports[i].kind === "ethernet" && ports[i].name === entry.ethernet)
-          return ports[i].state === "connected"
-      return false
-    }
-    return false
-  }
+  function portEntryConnected(entry) { return portsLib.portEntryConnected(root, strings, entry) }
 
   // The display line of a docked Type-C socket, shown under the USB devices
   // like any other attached device: the EDID model on the left, the
   // resolution mode on the right. Empty when nothing is driving it.
-  function entryDisplayText(entry) {
-    if (!entry.display || entry.display === "") return ""
-    for (var i = 0; i < ports.length; i++) {
-      var p = ports[i]
-      if (p.kind === "display" && p.name === entry.display) {
-        if (p.state !== "connected") return ""
-        return p.detail !== "" ? p.detail : strings.t("ports.plugged")
-      }
-    }
-    return ""
-  }
+  function entryDisplayText(entry) { return portsLib.entryDisplayText(root, strings, entry) }
 
-  function entryDisplayModel(entry) {
-    if (!entry.display || entry.display === "") return ""
-    for (var i = 0; i < ports.length; i++) {
-      var p = ports[i]
-      if (p.kind === "display" && p.name === entry.display && p.state === "connected")
-        return p.model || ""
-    }
-    return ""
-  }
+  function entryDisplayModel(entry) { return portsLib.entryDisplayModel(root, strings, entry) }
 
   // What the row says: the attached device when one is known, the port's own
   // state when the kernel reports it, and "empty" for a socket nothing can
   // report on.
   // The link speed of a USB device, in the form people write it.
-  function speedText(mbps) {
-    var _lang = strings.language
-    var v = parseFloat(mbps)
-    if (!isFinite(v) || v <= 0) return ""
-    if (v >= 1000) return strings.t("ports.speedGbps").arg(numbered(v / 1000, 1))
-    return strings.t("ports.speedMbps").arg(numbered(v, v < 10 ? 1 : 0))
-  }
+  function speedText(mbps) { return portsLib.speedText(root, strings, mbps) }
 
   // What a device's line says: its name and, when the bus reports one, the
   // speed it runs at.
-  function deviceText(device) {
-    var speed = speedText(device.speed)
-    if (speed === "") return device.name
-    return device.name + " \u00b7 " + speed
-  }
+  function deviceText(device) { return portsLib.deviceText(root, strings, device) }
 
   // A name that is too long for the card is cut, so it does not run into
   // the value beside it.
-  function fittedText(text, limit) {
-    var t = String(text === null || text === undefined ? "" : text)
-    return t.length > limit ? t.slice(0, Math.max(1, limit - 1)) + "\u2026" : t
-  }
+  function fittedText(text, limit) { return portsLib.fittedText(root, strings, text, limit) }
 
   // The rate of a USB link, or the bus a PCI link runs on. USB devices only
   // show the speed here: the generation adds another field without helping
   // the user judge the connection.
-  function busText(part) {
-    var bus = part.bus !== undefined ? part.bus : ""
-    var raw = part.speed !== undefined && part.speed !== "" ? String(part.speed) : ""
-    if (bus.indexOf("USB") === 0) return root.speedText(raw)
-    var bits = []
-    if (bus !== "") bits.push(bus)
-    if (raw !== "") {
-      // A USB link is measured in Mbps, a PCI one in GT/s.
-      if (bus.indexOf("PCIe") === 0) bits.push(raw + " GT/s")
-      else bits.push(root.speedText(raw))
-    }
-    return bits.join(" \u00b7 ")
-  }
+  function busText(part) { return portsLib.busText(root, strings, part) }
 
   // The line of a socket in a region: the bus and its rate, and the device
   // that is on it. An empty socket says so.
-  function socketText(entry) {
-    var _lang = strings.language
-    var devices = entry.usb && entry.usb !== "" ? root.socketDevices(entry.usb) : []
-    if (devices.length === 0) return strings.t("ports.empty")
-    var bits = []
-    for (var i = 0; i < devices.length; i++) {
-      var bus = root.busText(devices[i])
-      var name = root.fittedText(devices[i].name, 28)
-      bits.push(bus !== "" ? bus + " \u00b7 " + name : name)
-    }
-    return bits.join(", ")
-  }
+  function socketText(entry) { return portsLib.socketText(root, strings, entry) }
 
   // Whether something is plugged into this socket, whatever it is.
-  function portEntryHasDevice(entry) {
-    if (!entry) return false
-    if (entry.usb && entry.usb !== "") return socketDevices(entry.usb).length > 0
-    return portEntryConnected(entry)
-  }
+  function portEntryHasDevice(entry) { return portsLib.portEntryHasDevice(root, strings, entry) }
 
-  function portEntryText(entry) {
-    var _lang = strings.language
-    if (!entry) return ""
-    if (entry.usb && entry.usb !== "") {
-      var devices = socketDevices(entry.usb)
-      if (devices.length === 0) return strings.t("ports.empty")
-      var names = []
-      for (var i = 0; i < devices.length; i++) names.push(devices[i].name)
-      return names.join(", ")
-    }
-    if (entry.headset) {
-      return portEntryConnected(entry) ? strings.t("ports.plugged") : strings.t("ports.empty")
-    }
-    if (entry.display && entry.display !== "") {
-      // A display connector names the mode it runs in, which is worth more
-      // than a plain "connected".
-      for (var i = 0; i < ports.length; i++) {
-        if (ports[i].kind !== "display" || ports[i].name !== entry.display) continue
-        if (ports[i].state !== "connected") return strings.t("ports.empty")
-        return ports[i].detail !== "" ? ports[i].detail : strings.t("ports.plugged")
-      }
-      return strings.t("ports.empty")
-    }
-    if (entry.ethernet && entry.ethernet !== "") {
-      return portEntryConnected(entry) ? strings.t("ports.plugged") : strings.t("ports.empty")
-    }
-    // A socket with no source behind it: an empty one, or a charge-only
-    // device, which the kernel never enumerates. The page says as much, so
-    // the row states the visible fact.
-    return strings.t("ports.empty")
-  }
+  function portEntryText(entry) { return portsLib.portEntryText(root, strings, entry) }
 
   readonly property var memory: stats && stats.memory ? stats.memory : null
 
@@ -609,162 +376,61 @@ Panel {
 
   // ------------------------------------------------------------ formatting
 
-  function decodePath(url) {
-    var path = String(url || "")
-    if (path.indexOf("file://") === 0) path = path.substring(7)
-    try {
-      path = decodeURIComponent(path)
-    } catch (e) {
-    }
-    return path
-  }
+  function decodePath(url) { return formatLib.decodePath(url) }
 
-  function percent(value) {
-    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + "%"
-  }
+  function percent(value) { return formatLib.percent(value) }
 
-  function degree(value) {
-    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + "\u00B0"
-  }
+  function degree(value) { return formatLib.degree(value) }
 
-  function celsius(value) {
-    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + " \u00B0C"
-  }
+  function celsius(value) { return formatLib.celsius(value) }
 
-  function watts(value) {
-    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 1) + " W"
-  }
+  function watts(value) { return formatLib.watts(value) }
 
-  function megabytes(value) {
-    return value === null || value === undefined ? "" : Commons.I18n.formatNumber(value, 0) + " MB"
-  }
+  function megabytes(value) { return formatLib.megabytes(value) }
 
-  function numbered(value, decimals) {
-    return Commons.I18n.formatNumber(value, decimals)
-  }
+  function numbered(value, decimals) { return formatLib.numbered(value, decimals) }
 
   // A meter needs a 0..1 fill; a missing reading draws nothing.
-  function fill(value, max) {
-    return Model.fraction(value, max)
-  }
+  function fill(value, max) { return formatLib.fill(value, max) }
 
   // Hot fills go urgent, warm ones stay in the foreground: the same rule the
   // shell uses for its own meters, without inventing a second palette.
-  function heatColor(value, warm, hot) {
-    return Model.level(value, warm, hot) >= 2 ? root.urgent : root.foreground
-  }
+  function heatColor(value, warm, hot) { return formatLib.heatColor(value, warm, hot, root.urgent, root.foreground) }
 
-  function loadText() {
-    var load = root.cpu && root.cpu.load ? root.cpu.load : []
-    var parts = []
-    for (var i = 0; i < load.length; i++) parts.push(numbered(load[i], 2))
-    return parts.join("  ")
-  }
+  function loadText() { return readoutLib.loadText(root, strings) }
 
   // The filesystem row that lives on a drive: the largest one when the same
   // disk carries several (/ and /boot), so a drive can be named after itself.
-  function mountForDrive(name) {
-    var mounts = root.disk && root.disk.mounts ? root.disk.mounts : []
-    var best = null
-    for (var i = 0; i < mounts.length; i++) {
-      var mount = mounts[i]
-      if (!mount || mount.drive !== name) continue
-      if (best === null || (mount.totalGb || 0) > (best.totalGb || 0)) best = mount
-    }
-    return best
-  }
+  function mountForDrive(name) { return readoutLib.mountForDrive(root, strings, name) }
 
-  function vramText() {
-    if (!root.gpu || root.gpu.vramUsed === null || root.gpu.vramTotal === null) return ""
-    var _lang = strings.language
-    return strings.t("values.megabytesOf")
-      .arg(numbered(root.gpu.vramUsed, 0))
-      .arg(numbered(root.gpu.vramTotal, 0))
-  }
+  function vramText() { return readoutLib.vramText(root, strings) }
 
   // "2240 转/分", plus the cooling mode when the source knows it.
   // Role-based fan label for the overview meters, matching the CPU page.
-  function fanMeterLabel(f, isSecond) {
-    var _lang = strings.language
-    if (!f) return ""
-    if (f.role === "cpu") return strings.t("panel.cpuFan")
-    if (f.role === "gpu") return strings.t("panel.gpuFan")
-    return isSecond ? strings.t("panel.fan2")
-      : (root.fan2 !== null ? strings.t("panel.fan1") : strings.t("panel.fanSpeed"))
-  }
+  function fanMeterLabel(f, isSecond) { return readoutLib.fanMeterLabel(root, strings, f, isSecond) }
 
   // Fan status word: appended after the label so the label reads like
   // "CPU 风扇 · 自动"; the meter value carries rpm over max and percent.
-  function fanMeterMode(f) {
-    if (!f || !f.mode) return ""
-    var _lang = strings.language
-    if (f.mode === "max") return strings.t("panel.fanMax")
-    if (f.mode === "auto") return strings.t("panel.fanAuto")
-    return ""
-  }
+  function fanMeterMode(f) { return readoutLib.fanMeterMode(root, strings, f) }
 
   // Overview fan reading: current over maximum rpm, then the percentage.
-  function fanMeterValue(f) {
-    if (!f || typeof f.rpm !== "number") return ""
-    return strings.t("values.rpmPair")
-      .arg(numbered(f.rpm, 0))
-      .arg(numbered(root.fanMaxRpm, 0))
-      + " \u00b7 " + root.percent(f.rpm / root.fanMaxRpm * 100)
-  }
+  function fanMeterValue(f) { return readoutLib.fanMeterValue(root, strings, f) }
 
   // Latest 1-minute load from the rolling history.
-  function load1() {
-    return root.loadHistory.length > 0 && typeof root.loadHistory[root.loadHistory.length - 1][0] === "number"
-      ? root.loadHistory[root.loadHistory.length - 1][0] : 0
-  }
+  function load1() { return readoutLib.load1(root, strings) }
 
   // Battery reading: the state and charge beside the battery's own rate when
   // the pack is doing any work, either charging or discharging.
-  function batteryPowerText(b) {
-    if (!b) return ""
-    var _lang = strings.language
-    var text = root.batteryStateText(b.state)
-    if (b.capacity !== null) text += " · " + root.percent(b.capacity)
-    if (typeof b.power === "number" && b.power > 0)
-      text += " · " + watts(b.power)
-    return text
-  }
+  function batteryPowerText(b) { return readoutLib.batteryPowerText(root, strings, b) }
 
   // Whole-machine power: while the pack is discharging its rate is already
   // the total the system draws from it; on the adapter, the CPU package plus
   // the GPU board is the reading we can guarantee.
-  function systemPowerText() {
-    var _lang = strings.language
-    var b = root.battery
-    if (b && b.state === "discharging" && typeof b.power === "number" && b.power > 0)
-      return watts(b.power)
-    var sum = 0
-    var known = false
-    if (root.cpu && typeof root.cpu.power === "number") { sum += root.cpu.power; known = true }
-    if (root.gpu && typeof root.gpu.power === "number") { sum += root.gpu.power; known = true }
-    return known ? watts(sum) : ""
-  }
+  function systemPowerText() { return readoutLib.systemPowerText(root, strings) }
 
-  function fanText(f) {
-    if (!f || f.rpm === null || f.rpm === undefined) return ""
-    var _lang = strings.language
-    var text = strings.t("values.rpm").arg(numbered(f.rpm, 0))
-    if (f.mode === "max") text += " \u00B7 " + strings.t("panel.fanMax")
-    else if (f.mode === "auto") text += " \u00B7 " + strings.t("panel.fanAuto")
-    return text
-  }
+  function fanText(f) { return readoutLib.fanText(root, strings, f) }
 
-  function effectLabel(effect) {
-    var _lang = strings.language
-    if (effect === 0) return strings.t("light.eff0")
-    if (effect === 1) return strings.t("light.eff1")
-    if (effect === 2) return strings.t("light.eff2")
-    if (effect === 3) return strings.t("light.eff3")
-    if (effect === 4) return strings.t("light.eff4")
-    if (effect === 5) return strings.t("light.eff5")
-    if (effect === 6) return strings.t("light.eff6")
-    return strings.t("light.eff7")
-  }
+  function effectLabel(effect) { return readoutLib.effectLabel(root, strings, effect) }
 
   // The entry's inline settings live in shell.json; the shell API merges a
   // whole object, so send the current settings with the one key changed.
@@ -780,71 +446,28 @@ Panel {
     return api.updateEntryInline(root.moduleName, next) === true
   }
 
-  function rateMb(value) {
-    if (value === null || value === undefined) return "\u2014"
-    if (value >= 1024) return strings.t("values.rateGb").arg(numbered(value / 1024, value / 1024 < 10 ? 1 : 0))
-    return strings.t("values.rateMb").arg(numbered(value, value < 10 ? 1 : 0))
-  }
+  function rateMb(value) { return readoutLib.rateMb(root, strings, value) }
 
 
 
 
   // A short rate for the bar, where a whole "1.2 MB/s" does not fit.
-  function shortRate(kb) {
-    if (kb === null || kb === undefined) return ""
-    if (kb >= 1048576) return numbered(kb / 1048576, 1) + "G"
-    if (kb >= 1024) return numbered(kb / 1024, 1) + "M"
-    return numbered(kb, 0) + "K"
-  }
+  function shortRate(kb) { return readoutLib.shortRate(root, strings, kb) }
 
-  function rateKb(value) {
-    if (value === null || value === undefined) return "\u2014"
-    if (value >= 1024) return root.rateMb(value / 1024)
-    return strings.t("values.rateKb").arg(numbered(value, value < 10 ? 1 : 0))
-  }
+  function rateKb(value) { return readoutLib.rateKb(root, strings, value) }
 
   // Disk rates arrive in MB/s: below one MB/s show KB, above a GB/s show GB.
-  function rateMbAuto(value) {
-    if (value === null || value === undefined) return "\u2014"
-    if (value < 1) return root.rateKb(value * 1024)
-    return root.rateMb(value)
-  }
+  function rateMbAuto(value) { return readoutLib.rateMbAuto(root, strings, value) }
 
   // Down/up or read/write pair with coloured arrows: green for download or
   // read, amber for upload or write, matching the chart series colours. Each
   // part is [text, colourString, bold]; colours go through as strings because
   // color objects do not survive the Repeater model round-trip reliably.
-  function ratePairParts(firstValue, secondValue, firstFn, secondFn) {
-    var parts = []
-    if (firstValue !== null && firstValue !== undefined) {
-      parts.push(["\u2193 ", root.readColour.toString()])
-      parts.push([firstFn(firstValue), "", true])
-    }
-    if (secondValue !== null && secondValue !== undefined) {
-      if (parts.length > 0) parts.push(["   ", ""])
-      parts.push(["\u2191 ", root.writeColour.toString()])
-      parts.push([secondFn(secondValue), "", true])
-    }
-    return parts
-  }
+  function ratePairParts(firstValue, secondValue, firstFn, secondFn) { return readoutLib.ratePairParts(root, strings, firstValue, secondValue, firstFn, secondFn) }
 
-  function batteryStateText(state) {
-    var _lang = strings.language
-    if (state === "fully-charged") return strings.t("battery.stateFull")
-    if (state === "charging") return strings.t("battery.stateCharging")
-    if (state === "discharging") return strings.t("battery.stateDischarging")
-    if (state === "not-charging") return strings.t("battery.stateNotCharging")
-    if (state === "empty") return strings.t("battery.stateEmpty")
-    return strings.t("battery.stateUnknown")
-  }
+  function batteryStateText(state) { return readoutLib.batteryStateText(root, strings, state) }
 
-  function memoryText() {
-    if (!root.memory || root.memory.usedGb === null || root.memory.totalGb === null) return ""
-    var _lang = strings.language
-    return strings.t("values.gigabytesOf")
-      .arg(numbered(root.memory.usedGb, 1))
-      .arg(numbered(root.memory.totalGb, 1))
-  }
+  function memoryText() { return readoutLib.memoryText(root, strings) }
 
   // ---------------------------------------------------------------- mark
 
@@ -918,89 +541,27 @@ Panel {
   // runs in a visible floating terminal where the password prompt belongs and
   // where the result is legible. The panel re-reads once it exits, and the
   // regular poll picks the new state up in the meantime.
-  function manageFanReader(uninstall) {
-    if (readerProc.running) return
-    var path = "'" + installerPath.replace(/'/g, "'\\''") + "'"
-    readerProc.command = [
-      "omarchy-launch-floating-terminal-with-presentation",
-      "sudo bash " + path + (uninstall ? " --uninstall" : "")
-    ]
-    readerProc.running = true
-  }
+  function manageFanReader(uninstall) { return hardwareLib.manageFanReader(uninstall) }
 
-  Process {
-    id: readerProc
-    onExited: function(exitCode) { Qt.callLater(root.refresh) }
-  }
 
-  Process {
-    id: ecCmdProc
-    onExited: function(exitCode) { root.refreshBurst() }
-  }
 
-  Process {
-    id: displayProc
-    onExited: function(exitCode) { root.refreshBurst() }
-  }
 
-  Process {
-    id: screenOffProc
-  }
 
-  Process {
-    id: killProc
-    onExited: function(exitCode) {
-      root.refreshBurst()
-      if (root.killQueue.length > 0) root.runKill(root.killQueue.shift())
-    }
-  }
 
-  Process {
-    id: lightProc
-    onExited: function(exitCode) {
-      root.refreshBurst()
-      // A click that arrived while this one was still going is queued, not
-      // dropped: the last request runs the moment the helper exits.
-      if (root.pendingLight !== null) {
-        var args = root.pendingLight
-        root.pendingLight = null
-        lightProc.command = args
-        lightProc.running = true
-      }
-    }
-  }
 
   // The args of a lighting click that arrived while the previous helper was
   // still running.
-  property var pendingLight: null
 
   // light-set only drops a request file into the bridge's inbox, so the
   // helper exits within milliseconds; a queue still keeps rapid clicks from
   // being swallowed while one is in flight.
-  function sendLight(args) {
-    if (lightProc.running) { pendingLight = args; return }
-    lightProc.command = args
-    lightProc.running = true
-  }
+  function sendLight(args) { return hardwareLib.sendLight(args) }
 
   // A command is picked up within ~0.2 s and republished at once, so read the
   // result a few times over the next second instead of waiting for one slow
   // tick: the buttons then flip almost as soon as the controller answers.
-  property int burstLeft: 0
-  function refreshBurst() {
-    burstLeft = 5
-    burstTimer.restart()
-  }
+  function refreshBurst() { return hardwareLib.refreshBurst() }
 
-  Timer {
-    id: burstTimer
-    interval: 260
-    repeat: true
-    onTriggered: {
-      root.refresh()
-      if (--root.burstLeft <= 0) stop()
-    }
-  }
 
   ShellIpc {
     target: "Hasee-HBE6S-Control-Center"
@@ -1464,378 +1025,9 @@ Panel {
 
   Component {
     id: panelContent
-    PanelKeyCatcher {
-      id: keyCatcher
-      anchors.fill: parent
-      // While the process search box holds focus its keys are text, not
-      // panel shortcuts: typing "j" must not scroll the list.
-      blocked: processPage.searchActive
-      // The card is capped to what the screen can show; the rest scrolls, so a
-      // section at the bottom is never simply unreachable.
-      readonly property real fullHeight: column.implicitHeight
-      implicitHeight: Math.min(fullHeight, Math.max(Style.space(320), root.cardMaxHeight - Style.space(24)))
-
-      // j/k and the arrow keys scroll the open page. The process table scrolls
-      // inside its own list; every other page scrolls the card itself.
-      function scrollRows(delta) {
-        if (root.tab === 6) {
-          procList.contentY = Math.max(0,
-            Math.min(procList.contentHeight - procList.height, procList.contentY + delta))
-        } else {
-          flick.contentY = Math.max(0,
-            Math.min(flick.contentHeight - flick.height, flick.contentY + delta))
-        }
-      }
-
-      onCloseRequested: root.close()
-      onTabRequested: function(direction) { root.switchPanel(direction) }
-      onMoveRequested: function(dx, dy) {
-        if (dy !== 0) scrollRows(dy * Style.space(48))
-      }
-      onTextKey: function(text, modifiers) {
-        if (text === "r" || text === "R") root.refreshAll()
-        if (text === "j") scrollRows(Style.space(48))
-        if (text === "k") scrollRows(-Style.space(48))
-      }
-
-      Flickable {
-        id: flick
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: column.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-
-        // A click anywhere outside a text input hands the keys back to the
-        // panel, so the search box drops its highlight and caret. The tap
-        // handler coexists with flicking; the input itself eats its own
-        // clicks, so focusing the box never goes through here.
-        TapHandler {
-          onTapped: keyCatcher.forceActiveFocus()
-        }
-
-        Text {
-          // Only meaningful when the card is shorter than its content.
-          visible: flick.contentHeight > flick.height + 1
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-          text: "\u2195"
-          color: Commons.Util.alpha(root.foreground, 0.45)
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.body
-        }
-
-        Column {
-          id: column
-          width: flick.width
-          spacing: Style.space(11)
-
-        // ---------- Hero: title ----------
-        Item {
-          width: parent.width
-          implicitHeight: heroLabels.implicitHeight
-
-          Column {
-            id: heroLabels
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(2)
-
-            // Detach into a floating window: draggable, pinnable.
-            Text {
-              width: parent.width
-              horizontalAlignment: Text.AlignRight
-              textFormat: Text.PlainText
-              text: strings.t("panel.float")
-              color: Commons.Color.accent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-
-              MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.detachFloating()
-              }
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: strings.t("panel.title")
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.title
-              font.bold: true
-              elide: Text.ElideRight
-              width: parent.width
-            }
-
-            // No refresh line under the title; only a read failure is worth
-            // showing there.
-            Text {
-              textFormat: Text.PlainText
-              visible: root.readFailed
-              text: strings.t("panel.readFailed")
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              width: parent.width
-            }
-          }
-
-        }
-
-        // ---------- Tabs ----------
-        Flow {
-          id: tabRow
-          width: parent.width
-          spacing: Style.space(3)
-
-          readonly property real cellWidth: (width - spacing * 5) / 6
-
-          Repeater {
-            model: [
-              { id: 0, label: strings.t("tab.overview") },
-              { id: 1, label: strings.t("tab.cpu") },
-              { id: 2, label: strings.t("tab.gpu") },
-              { id: 3, label: strings.t("tab.memory") },
-              { id: 4, label: strings.t("tab.disk") },
-              { id: 5, label: strings.t("tab.network") },
-              { id: 6, label: strings.t("tab.process") },
-              { id: 7, label: strings.t("tab.keyboard") },
-              { id: 8, label: strings.t("tab.power") },
-              { id: 9, label: strings.t("tab.control") },
-              { id: 10, label: strings.t("tab.settings") },
-              { id: 11, label: strings.t("tab.ports") }
-            ]
-            Button {
-              required property var modelData
-              width: tabRow.cellWidth
-              height: Style.spacing.controlHeight
-              text: modelData.label
-              fontSize: Style.font.caption
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              active: root.tab === modelData.id
-              // The keyboard tab asks the bridge for the current zone values:
-              // each read is a report, so it only happens on demand.
-              onClicked: {
-                root.setTabOnAll(modelData.id)
-              }
-            }
-          }
-        }
-        // ---------- OverviewPage ----------
-        OverviewPage {
-          width: parent.width
-          visible: root.tab === 0
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- CpuPage ----------
-        CpuPage {
-          width: parent.width
-          visible: root.tab === 1
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- GpuPage ----------
-        GpuPage {
-          width: parent.width
-          visible: root.tab === 2
-          panel: root
-          keyCatcher: keyCatcher
-        }
-
-        // ---------- Control center (the vendor app's modes and switches) ----
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-          visible: root.ecWritable && root.tab === 9
-
-          PanelSectionHeader {
-            text: strings.t("cc.title")
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          GroupBox {
-              panel: root
-            width: parent.width
-
-          Row {
-            id: modeRow
-            width: parent.width
-            spacing: Style.space(6)
-
-            readonly property real cellWidth: (width - spacing * 2) / 3
-
-            Repeater {
-              model: [1, 2, 3]
-              Button {
-                required property var modelData
-                width: modeRow.cellWidth
-                height: Style.spacing.controlHeight
-                text: modelData === 1 ? strings.t("cc.office")
-                  : modelData === 2 ? strings.t("cc.gaming") : strings.t("cc.turbo")
-                fontSize: Style.font.bodySmall
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                active: root.ec && root.ec.mode === modelData
-                enabled: modelData !== 3 || (root.ec && root.ec.power === 3)
-                opacity: enabled ? 1 : 0.4
-                tooltipText: modelData === 3 ? strings.t("cc.turboNeedsAc") : ""
-                onClicked: root.setThermalMode(modelData)
-              }
-            }
-          }
-
-          Text {
-            width: parent.width
-            visible: root.ec && root.ec.power !== 3
-            text: strings.t("cc.turboNeedsAc")
-            color: Commons.Util.alpha(root.foreground, 0.55)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-
-          ToggleRow {
-              panel: root
-            label: strings.t("cc.fanfull")
-            value: !!root.ec && root.ec.fanfull
-            onToggled: root.toggleFanFull()
-          }
-
-          }
-        }
-        // ---------- ControlPage ----------
-        ControlPage {
-          width: parent.width
-          visible: root.tab === 9
-          panel: root
-          keyCatcher: keyCatcher
-        }
-
-        // ---------- Battery ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-          visible: root.battery !== null && root.tab === 8
-
-          PanelSeparator { foreground: root.foreground }
-
-          PanelSectionHeader {
-            text: strings.t("battery.title")
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          CardBox {
-              panel: root
-            width: parent.width
-            visible: root.battery !== null
-
-            Meter {
-                panel: root
-              visible: root.battery !== null
-              label: strings.t("battery.level")
-              value: root.battery ? root.percent(root.battery.capacity) : ""
-              split: root.battery ? batteryStateText(root.battery.state) : ""
-              fraction: root.battery ? root.battery.capacity / 100 : 0
-            }
-          }
-
-          CardBox {
-              panel: root
-            width: parent.width
-            visible: root.battery !== null
-
-            StatRow {
-                panel: root
-              visible: root.battery !== null && root.battery.power !== null
-              label: strings.t("battery.power")
-              value: root.battery && root.battery.power !== null ? watts(root.battery.power) : ""
-            }
-
-            StatRow {
-                panel: root
-              visible: root.battery !== null && root.battery.health !== null
-              label: strings.t("battery.health")
-              value: root.battery && root.battery.health !== null ? numbered(root.battery.health, 1) + "%" : ""
-            }
-
-            StatRow {
-                panel: root
-              visible: root.battery !== null && root.battery.cycles !== null
-              label: strings.t("battery.cycles")
-              value: root.battery && root.battery.cycles !== null ? numbered(root.battery.cycles, 0) : ""
-            }
-
-            // Where the machine gets its power: the adapter or the pack.
-            StatRow {
-                panel: root
-              visible: root.ec !== null
-              label: strings.t("cc.power")
-              value: root.ec && root.ec.power === 3 ? strings.t("cc.adapter") : strings.t("cc.battery")
-            }
-          }
-        }
-        // ---------- DiskPage ----------
-        DiskPage {
-          width: parent.width
-          visible: root.tab === 4
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- NetworkPage ----------
-        NetworkPage {
-          width: parent.width
-          visible: root.tab === 5
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- KeyboardPage ----------
-        KeyboardPage {
-          width: parent.width
-          visible: root.tab === 7
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- ProcessPage ----------
-        ProcessPage {
-          id: processPage
-          width: parent.width
-          visible: root.tab === 6
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- PortsPage ----------
-        PortsPage {
-          width: parent.width
-          visible: root.tab === 11
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- SettingsPage ----------
-        SettingsPage {
-          width: parent.width
-          visible: root.tab === 10
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        // ---------- MemoryPage ----------
-        MemoryPage {
-          width: parent.width
-          visible: root.tab === 3
-          panel: root
-          keyCatcher: keyCatcher
-        }
-        }
-      }
+    PanelContent {
+      owner: root
+      i18n: strings
     }
   }
 
@@ -1865,193 +1057,10 @@ Panel {
   // Floating panel: the same content in a free window that drags anywhere
   // and can pin above everything, so the readouts stay on screen while
   // working in other applications.
-  PanelWindow {
+  FloatingPanel {
     id: floatPanel
-    visible: root.floating && root.opened
-    anchors { top: false; bottom: false; left: false; right: false }
-    WlrLayershell.layer: root.pinned ? WlrLayer.Overlay : WlrLayer.Top
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-    exclusiveZone: -1
-    color: "transparent"
-
-    implicitWidth: root.floatW
-    implicitHeight: root.floatH
-    margins.left: root.floatX
-    margins.top: root.floatY
-
-    onVisibleChanged: {
-      if (!visible) return
-      var scr = floatPanel.screen
-      if (!scr) return
-      if (root.floatX <= 0 && root.floatY <= 0) {
-        root.floatX = Math.max(0, (scr.width - floatPanel.implicitWidth) / 2)
-        root.floatY = 80
-      }
-      root.floatX = Math.max(0, Math.min(scr.width - floatPanel.implicitWidth, root.floatX))
-      root.floatY = Math.max(0, Math.min(scr.height - floatPanel.implicitHeight, root.floatY))
-    }
-
-    Rectangle {
-      id: floatCard
-      anchors.fill: parent
-      radius: Style.space(10)
-      color: Commons.Color.popups.background
-      border.width: 1
-      border.color: Commons.Color.popups.border
-      clip: true
-
-      // Drag handle: grab the strip and the window follows the pointer.
-      Rectangle {
-        id: dragStrip
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        height: Style.space(24)
-        color: Commons.Util.alpha(root.foreground, 0.07)
-
-        Text {
-          anchors.left: parent.left
-          anchors.leftMargin: Style.space(8)
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("panel.title")
-          color: Commons.Util.alpha(root.foreground, 0.6)
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-          width: parent.width - Style.space(180)
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          cursorShape: Qt.SizeAllCursor
-          property real pressX: 0
-          property real pressY: 0
-          property real baseX: 0
-          property real baseY: 0
-          onPressed: function(mouse) {
-            pressX = mouse.x; pressY = mouse.y
-            baseX = root.floatX; baseY = root.floatY
-          }
-          onPositionChanged: function(mouse) {
-            if (!pressed) return
-            var scr = floatPanel.screen
-            var maxX = scr ? scr.width : 4000
-            var maxY = scr ? scr.height : 4000
-            root.floatX = Math.max(0, Math.min(maxX - floatPanel.implicitWidth, baseX + mouse.x - pressX))
-            root.floatY = Math.max(0, Math.min(maxY - floatPanel.implicitHeight, baseY + mouse.y - pressY))
-          }
-        }
-
-        Row {
-          anchors.right: parent.right
-          anchors.rightMargin: Style.space(6)
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(12)
-
-          Text {
-            textFormat: Text.PlainText
-            text: root.pinned ? strings.t("panel.unpin") : strings.t("panel.pin")
-            color: root.pinned ? Commons.Color.accent : Commons.Util.alpha(root.foreground, 0.75)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            anchors.verticalCenter: parent.verticalCenter
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.pinned = !root.pinned
-            }
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            text: strings.t("panel.embed")
-            color: Commons.Util.alpha(root.foreground, 0.75)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            anchors.verticalCenter: parent.verticalCenter
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.embedFloating()
-            }
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            text: "X"
-            color: Commons.Util.alpha(root.foreground, 0.75)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            anchors.verticalCenter: parent.verticalCenter
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.close()
-            }
-          }
-        }
-      }
-
-      // Corner resize grip: drag to change the window size. The loader
-      // content reflows with the size, since its height cap follows floatH.
-      Rectangle {
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        width: Style.space(18)
-        height: Style.space(18)
-        color: gripHover.containsMouse
-          ? Commons.Util.alpha(root.foreground, 0.14) : "transparent"
-
-        HoverHandler { id: gripHover }
-
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "<X>"
-          color: Commons.Util.alpha(root.foreground, gripHover.containsMouse ? 0.8 : 0.4)
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          cursorShape: Qt.SizeFDiagCursor
-          property real pressX: 0
-          property real pressY: 0
-          property real baseW: 0
-          property real baseH: 0
-          onPressed: function(mouse) {
-            pressX = mouse.x; pressY = mouse.y
-            baseW = root.floatW; baseH = root.floatH
-          }
-          onPositionChanged: function(mouse) {
-            if (!pressed) return
-            var scr = floatPanel.screen
-            var maxX = (scr ? scr.width : 4000) - Style.space(40)
-            var maxY = (scr ? scr.height : 4000) - Style.space(40)
-            root.floatW = Math.max(Style.space(420), Math.min(maxX, baseW + mouse.x - pressX))
-            root.floatH = Math.max(Style.space(360), Math.min(maxY, baseH + mouse.y - pressY))
-            var scrW = scr ? scr.width : 4000
-            var scrH = scr ? scr.height : 4000
-            root.floatX = Math.max(0, Math.min(scrW - root.floatW, root.floatX))
-            root.floatY = Math.max(0, Math.min(scrH - root.floatH, root.floatY))
-          }
-        }
-      }
-
-      Loader {
-        anchors.top: dragStrip.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: Style.space(6)
-        sourceComponent: panelContent
-        focus: true
-      }
-    }
+    panel: root
+    i18n: strings
+    content: panelContent
   }
 }
