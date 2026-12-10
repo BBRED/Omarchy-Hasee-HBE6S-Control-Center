@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import "../../Model.js" as Model
 
@@ -36,6 +37,9 @@ Item {
   // poll keeps the last good reading on screen.
   property bool readFailed: false
   property bool sampled: false
+  // A read asked for while one is still running is served as soon as the
+  // running one exits, instead of being dropped.
+  property bool queued: false
 
   readonly property string scriptPath: decodePath(Qt.resolvedUrl("../../service/sysstat"))
   readonly property string skip: {
@@ -46,8 +50,6 @@ Item {
     return skip.join(",")
   }
 
-  signal statsChanged()
-
   onActiveChanged: {
     timer.restart()
     if (active) Qt.callLater(refresh)
@@ -56,7 +58,12 @@ Item {
   onIntervalSecChanged: timer.restart()
 
   function refresh() {
-    if (!active || probe.running) return
+    if (!active) return
+    if (probe.running) {
+      queued = true
+      return
+    }
+    queued = false
     probe.command = skip.length > 0
       ? ["timeout", "-k", "1", "3", scriptPath, "--skip", skip]
       : ["timeout", "-k", "1", "3", scriptPath]
@@ -65,7 +72,7 @@ Item {
 
   function decodePath(url) {
     var s = String(url)
-    return s.replace(/^file:\/{2,}/, "").replace(/\?.*$/, "")
+    return s.replace(/^file:\/\//, "").replace(/\?.*$/, "")
   }
 
   Timer {
@@ -89,6 +96,10 @@ Item {
       waitForEnd: true
     }
     onExited: function(exitCode) {
+      if (root.queued) {
+        root.queued = false
+        root.refresh()
+      }
       if (exitCode !== 0) {
         if (!root.sampled) root.readFailed = true
         return
@@ -102,7 +113,6 @@ Item {
       root.stats = parsed
       root.sampled = true
       root.readFailed = false
-      root.statsChanged()
     }
   }
 }

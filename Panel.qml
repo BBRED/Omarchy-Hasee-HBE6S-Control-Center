@@ -8,6 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 import "components"
+import "components/common"
 import "pages"
 import "lib"
 import "Bar"
@@ -32,19 +33,19 @@ Panel {
   Ports { id: portsLib }
   Hardware { id: hardwareLib; panel: root }
 
-  property var stats: ({})
-  property bool sampled: false
-  property bool readFailed: false
-  property bool queued: false
+  // The chrome's own collector (EC + display only); pages and the bar own
+  // theirs.
+  readonly property var stats: probe.stats || ({})
+  readonly property bool sampled: probe.sampled
+  readonly property bool readFailed: probe.readFailed
   // The card is paged: every section below carries the number of the tab it
   // belongs to, so one page fits the screen instead of a long scroll.
   // 0 overview (CPU/GPU/memory/disk/network/battery + fans), 1 CPU,
   // 2 GPU, 3 memory, 4 disk, 5 network, 6 processes, 7 keyboard lighting,
   // 8 power, 9 control center + display, 10 settings.
   property int tab: 0
-  property string lastPayload: ""
+  
 
-  readonly property string scriptPath: decodePath(Qt.resolvedUrl("service/sysstat"))
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
@@ -56,23 +57,15 @@ Panel {
   // detail-aware interval): opening the panel flips back to full speed.
   readonly property int pollInterval: pollSeconds * 1000 * (opened ? 1 : 2)
 
-  // The probe groups sysstat knows how to leave out.
-  readonly property var allProbeGroups: ["cpu", "gpu", "fan", "memory", "disk",
-    "net", "battery", "display", "ec", "procs", "ports"]
-  // Pages and the bar own their collectors; the panel only samples the
-  // slices its own chrome and overrides need (control-center state, display
-  // mode and the read-failed banner).
-  readonly property var probeGroups: ["ec", "display"]
-  readonly property string probeSkip: {
-    var skip = []
-    for (var i = 0; i < allProbeGroups.length; i++)
-      if (probeGroups.indexOf(allProbeGroups[i]) === -1) skip.push(allProbeGroups[i])
-    return skip.join(",")
-  }
 
   // Usage and temperature have their own switches per component.
+  readonly property bool barCpu: setting("barShowCpu", true) !== false
+  readonly property bool barGpu: setting("barShowGpu", true) !== false
   readonly property bool barCpuTemp: setting("barShowCpuTemp", true) !== false
   readonly property bool barGpuTemp: setting("barShowGpuTemp", true) !== false
+  readonly property bool barFan: setting("barShowFan", true) !== false
+  readonly property bool barMemory: setting("barShowMemory", true) !== false
+  readonly property bool barNetwork: setting("barShowNetwork", true) !== false
 
   readonly property var cpu: stats && stats.cpu ? stats.cpu : null
   readonly property var gpu: stats && stats.gpu ? stats.gpu : null
@@ -444,12 +437,7 @@ Panel {
   // ------------------------------------------------------------ data flow
 
   function refresh() {
-    if (proc.running) {
-      queued = true
-      return
-    }
-    queued = false
-    proc.running = true
+    probe.refresh()
   }
 
   // An IPC refresh lands on one monitor's widget, so every instance of this
@@ -528,7 +516,7 @@ Panel {
       root.setTabOnAll(Math.max(0, Math.min(11, parseInt(index, 10) || 0)))
       return String(root.tab)
     }
-    function payload(): string { return root.lastPayload }
+    function payload(): string { return probe.raw }
     // Same two actions the fan section's buttons run, for a keybinding or a
     // script: the terminal asks for the password, so nothing happens silently.
     // Same actions the control-center buttons run, for a keybinding or a script.
@@ -542,44 +530,16 @@ Panel {
     function uninstallReader(): void { root.manageFanReader(true) }
   }
 
-  Process {
-    id: proc
-    // Only the groups this page (plus the bar) draws. The interval is the
-    // same in both states; only the probes differ.
-    // A hung probe must never leave the Process running forever: the next
-    // poll would wait behind it and the panel would look frozen.
-    // The helper gets a cleared environment: it reads /proc and sysfs and
-    // calls df/nvidia-smi by PATH, so nothing else is inherited (borrowed
-    // from Murali-lns/omarchy-task-manager).
-    clearEnvironment: true
-    environment: ({
-      "PATH": "/usr/bin:/bin",
-      "XDG_RUNTIME_DIR": Quickshell.env("XDG_RUNTIME_DIR") || ""
-    })
-    command: root.probeSkip.length > 0
-      ? ["timeout", "-k", "1", "3", root.scriptPath, "--skip", root.probeSkip]
-      : ["timeout", "-k", "1", "3", root.scriptPath]
-    stdout: StdioCollector {
-      id: procOut
-      waitForEnd: true
-    }
-    onExited: function(exitCode) {
-      if (root.queued) {
-        root.queued = false
-        root.refresh()
-      }
-      if (exitCode !== 0) {
-        // A failed poll keeps the last good readings on screen; only a session
-        // that never got a reading admits the failure.
-        if (!root.sampled) root.readFailed = true
-        return
-      }
-      root.lastPayload = String(procOut.text || "")
-      var parsed = Model.parseStats(procOut.text)
-      if (!parsed) {
-        if (!root.sampled) root.readFailed = true
-        return
-      }
+  PanelProbe {
+    id: probe
+    groups: ["ec", "display"]
+    intervalSec: Math.max(1, Math.round(root.pollInterval / 1000))
+  }
+
+  Connections {
+    target: probe
+    function onStatsChanged() {
+      var parsed = probe.stats
       // A fresh reading confirms or corrects what the buttons assumed. The
       // override stays until the bridge has actually applied the change, so a
       // sample taken before the 1.5 s bridge tick does not flip the button
@@ -633,28 +593,8 @@ Panel {
           }
         }
       }
-      // The display override lives until its own process exits, which is when
-      // hyprsunset has taken the new temperature.
-      root.stats = parsed
-      root.sampled = true
-      root.readFailed = false
     }
   }
-
-  Timer {
-    id: poll
-    interval: root.pollInterval
-    running: true
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: root.refresh()
-  }
-
-  onPollIntervalChanged: poll.restart()
-
-  // Switching pages changes what the next poll collects, so read once right
-  // away instead of leaving the new page empty for an interval.
-  onTabChanged: if (root.opened) Qt.callLater(root.refresh)
 
   // Opening the panel is a request for the current picture, not the one the
   // bar last fetched. Deferred a turn so the command binding has already

@@ -18,7 +18,7 @@ import "NetworkLogic.js" as NetworkLogic
   // Interface rate history kept on the root: delegates are rebuilt each poll.
   property var netRateHistory: ({})
 
-  NetProbe {
+  NetworkProbe {
     id: netProbe
     active: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
     intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3

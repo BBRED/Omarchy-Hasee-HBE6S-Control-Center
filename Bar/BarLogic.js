@@ -45,6 +45,7 @@ function probeGroups(sw) {
 // A group's flag is false unless its switch is on AND the sample carries the
 // figure, so the two groups stay together instead of showing a lone glyph.
 function markState(stats, sw) {
+  sw = sw || {}
   var cpu = stats && stats.cpu ? stats.cpu : null
   var gpu = stats && stats.gpu ? stats.gpu : null
   var fan = stats && stats.fan ? stats.fan : null

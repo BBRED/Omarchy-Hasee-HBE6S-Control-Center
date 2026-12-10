@@ -4,11 +4,11 @@
 
 | Path | 用途 |
 |------|---------|
-| `Panel.qml` | 面板外壳：根状态、动作、设置、IPC 与键盘处理。它只采样其自身界面所需的两个切片（`ec`、`display`）——顶栏和每个页面各自拥有自己的采集器 |
+| `Panel.qml` | 面板外壳：注册、页面切换、样式、动作、设置、IPC 与键盘处理。它本身不采集——外壳需要的 `ec`、`display` 由 `components/common/PanelProbe.qml` 提供 |
 | `Bar/` | 自包含的顶栏读数小组件：`BarWidget.qml`、它自己的 `BarProbe.qml` 采集器和 `BarLogic.js` |
 | `pages/<Name>/` | 面板每个页面一个自包含文件夹（概览、处理器、显卡、内存、磁盘、网络、进程、键盘、电源、控制、设置、接口）：`<Name>Page.qml`、页面自有的 `<Name>Probe.qml` 采集器、用于页面本地派生状态的 `<Name>Logic.js`，以及存放页面本地控件的 `components/` |
 | `pages/qmldir` | 页面注册表：每个页面文件夹一行 |
-| `components/` | 共享构件（Meter、CardBox、StatRow、ToggleRow、GroupBox、TileCard、LineChart），以及 `PanelContent.qml`、`FloatingPanel.qml` 和 `common/PageProbe.qml` 采集器外壳 |
+| `components/` | 共享构件（Meter、CardBox、StatRow、ToggleRow、GroupBox、TileCard、LineChart），以及 `PanelContent.qml`、`FloatingPanel.qml`、`common/PageProbe.qml` 采集器外壳和 `common/PanelProbe.qml` 面板外壳采集器 |
 | `lib/` | 职责单一的 QML 模块：`Format.qml`（格式化）、`Readout.qml`（读数文本）、`Ports.qml`（接口映射）、`Hardware.qml`（动作与工作进程） |
 | `service/` | EC 与辅助脚本（`ec-bridge`、`sysstat`、`proc-kill`、`ec-command`、`ec-fan-rpm`、`display-mode`、`light-set`、`install-fan-reader`） |
 | `Model.js` | 共享数据模型与格式化辅助函数 |
@@ -18,8 +18,8 @@
 
 数据采集与绘制它的部分放在一起：面板关闭时，`Bar/BarProbe.qml` 保持顶栏
 数据的更新；每个 `pages/<Name>/<Name>Probe.qml` 只在自己的页面可见且面板
-打开时采样；而 `Panel.qml` 本身只为面板外壳和覆盖设置的双向同步采样
-`ec` 和 `display`。隐藏的页面永远不会为采样付出代价。参见
+打开时采样；而 `Panel.qml` 本身不采样：面板外壳和覆盖设置的双向同步所需的
+`ec`、`display` 由 `components/common/PanelProbe.qml` 单独采集。隐藏的页面永远不会为采样付出代价。参见
 `pages/README.md` 中的页面文件夹契约以及如何添加或删除页面。
 
 ## 安装

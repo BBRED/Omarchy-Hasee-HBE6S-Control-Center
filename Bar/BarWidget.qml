@@ -103,7 +103,7 @@ Item {
   }
 
   // Bar-local derived state: the per-group shown flags and the figures.
-  readonly property var mark: BarLogic.markState(root.stats, root.switches)
+  readonly property var mark: BarLogic.markState(root.stats, root.sw)
 
   readonly property var cpu: mark.cpu
   readonly property var gpu: mark.gpu
