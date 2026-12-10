@@ -4,13 +4,24 @@
 
 | Path | Purpose |
 |------|---------|
-| `Panel.qml` | Bar widget, root state, compatibility wrappers and keyboard handling |
-| `pages/` | One file per panel page (Overview, Cpu, Gpu, Memory, Disk, Network, Process, Keyboard, Power, Control, Settings, Ports) |
-| `components/` | Shared building blocks (Meter, CardBox, StatRow, ToggleRow, GroupBox, TileCard, LineChart, Mark*), plus `PanelContent.qml` and `FloatingPanel.qml` |
+| `Panel.qml` | The panel shell: root state, actions, settings, IPC and keyboard handling. It only samples the two slices its own chrome needs (`ec`, `display`) — the bar and every page own their own collectors |
+| `Bar/` | The top-bar readout as a self-contained widget: `BarWidget.qml`, its own `BarProbe.qml` collector and `BarLogic.js` |
+| `pages/<Name>/` | One self-contained folder per panel page (Overview, Cpu, Gpu, Memory, Disk, Network, Process, Keyboard, Power, Control, Settings, Ports): `<Name>Page.qml`, a page-owned `<Name>Probe.qml` collector, `<Name>Logic.js` for page-local derived state, and `components/` for page-local widgets |
+| `pages/qmldir` | The page registry: one line per page folder |
+| `components/` | Shared building blocks (Meter, CardBox, StatRow, ToggleRow, GroupBox, TileCard, LineChart), plus `PanelContent.qml`, `FloatingPanel.qml` and the `common/PageProbe.qml` collector shell |
 | `lib/` | Focused QML modules: `Format.qml` (formatting), `Readout.qml` (readout text), `Ports.qml` (port map), `Hardware.qml` (actions and worker processes) |
 | `service/` | EC and helper scripts (`ec-bridge`, `sysstat`, `proc-kill`, `ec-command`, `ec-fan-rpm`, `display-mode`, `light-set`, `install-fan-reader`) |
 | `Model.js` | Shared data model and formatting helpers |
 | `i18n/` | Translations (zh-CN, en) |
+
+### How the pieces fit
+
+Data collection lives with what draws it: `Bar/BarProbe.qml` keeps the top-bar
+figures warm while the panel is closed, each `pages/<Name>/<Name>Probe.qml`
+samples only while its own page is visible and the panel is open, and
+`Panel.qml` itself only samples `ec` and `display` for the panel chrome and
+the override round-trips. A hidden page never pays for a sample. See
+`pages/README.md` for the page-folder contract and how to add or remove a page.
 
 ## Install
 
