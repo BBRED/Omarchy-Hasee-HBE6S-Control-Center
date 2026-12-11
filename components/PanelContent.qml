@@ -26,8 +26,12 @@ PanelKeyCatcher {
   // inside its own list; every other page scrolls the card itself.
   function scrollRows(delta) {
     if (owner.tab === 6) {
-      procList.contentY = Math.max(0,
-        Math.min(procList.contentHeight - procList.height, procList.contentY + delta))
+      // The process page owns its table; its ListView is published as
+      // procListRef because ids from page files are not visible here.
+      var pl = processPage.procListRef
+      if (!pl) return
+      pl.contentY = Math.max(0,
+        Math.min(pl.contentHeight - pl.height, pl.contentY + delta))
     } else {
       flick.contentY = Math.max(0,
         Math.min(flick.contentHeight - flick.height, flick.contentY + delta))

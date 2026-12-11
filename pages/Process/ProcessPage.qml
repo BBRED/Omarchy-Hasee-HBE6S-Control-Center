@@ -11,6 +11,10 @@ import "ProcessLogic.js" as ProcessLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // The table's ListView, published for the panel's j/k scrolling: on this
+  // page the keys scroll the list, not the card (PanelContent.scrollRows
+  // reaches it through processPage.procListRef).
+  property var procListRef: procList
 
   // The page's own sample, fed by the page-owned ProcessProbe below.
   // Page-specific data reads go through `stats` (or `procs`); `pp` stays
