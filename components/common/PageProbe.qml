@@ -59,6 +59,13 @@ Item {
 
   function refresh() {
     if (!active) return
+    refreshNow()
+  }
+
+  // Read once on demand, even while the page is not visible: the panel's r
+  // shortcut and a bar right-click ask the open page to re-read immediately,
+  // and the active-page guard above would otherwise swallow that request.
+  function refreshNow() {
     if (probe.running) {
       queued = true
       return

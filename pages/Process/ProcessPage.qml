@@ -11,6 +11,8 @@ import "ProcessLogic.js" as ProcessLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // Exposed to PanelContent: immediate refresh and read-failure state.
+  property var probeRef: probe
   // The table's ListView, published for the panel's j/k scrolling: on this
   // page the keys scroll the list, not the card (PanelContent.scrollRows
   // reaches it through processPage.procListRef).
@@ -31,6 +33,7 @@ import "ProcessLogic.js" as ProcessLogic
   // only while this page is visible with the panel open.
   ProcessProbe {
     id: probe
+    intervalSec: procColumn.pp.pollSeconds > 0 ? procColumn.pp.pollSeconds : 3
     page: procColumn
     panel: procColumn.pp
   }

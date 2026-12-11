@@ -11,6 +11,8 @@ import "OverviewLogic.js" as OverviewLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // Exposed to PanelContent: immediate refresh and read-failure state.
+  property var probeRef: probe
 
   // The page's own slice of the machine, collected by its probe. Only groups
   // the page draws are sampled, and only while the page shows and the panel
@@ -24,6 +26,7 @@ import "OverviewLogic.js" as OverviewLogic
 
   OverviewProbe {
     id: probe
+    intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3
     active: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
     onStatsChanged: {
       var histories = OverviewLogic.updateHistories(pageRoot.stats, pageRoot.driveIoHistory, pageRoot.netRateHistory)
@@ -63,6 +66,7 @@ import "OverviewLogic.js" as OverviewLogic
                 panel: panel
               width: (parent.width - parent.spacing) / 2
               visible: pageRoot.stats !== null && pageRoot.stats.cpu !== null
+                && pageRoot.stats.cpu.usage !== null
 
               Meter {
                   panel: panel
@@ -125,6 +129,7 @@ import "OverviewLogic.js" as OverviewLogic
               panel: panel
             width: parent.width
             visible: pageRoot.stats !== null && pageRoot.stats.memory !== null
+              && pageRoot.stats.memory.usage !== null
 
             Meter {
                 panel: panel

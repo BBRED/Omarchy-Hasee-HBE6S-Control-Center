@@ -438,6 +438,10 @@ Panel {
 
   function refresh() {
     probe.refresh()
+    // The page on screen owns its own collector; refresh it too so r reads
+    // the figures the user is looking at, not only the chrome's slice.
+    var c = panel && panel.loadedContent ? panel.loadedContent : null
+    if (c && typeof c.refreshCurrentPage === "function") c.refreshCurrentPage()
   }
 
   // An IPC refresh lands on one monitor's widget, so every instance of this

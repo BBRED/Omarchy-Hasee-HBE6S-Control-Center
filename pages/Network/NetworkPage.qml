@@ -11,6 +11,8 @@ import "NetworkLogic.js" as NetworkLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // Exposed to PanelContent: immediate refresh and read-failure state.
+  property var probeRef: netProbe
 
   // The page's own reading, fed by its collector below; page-specific data
   // reads come from here, `pp` stays for panel-level actions and style.

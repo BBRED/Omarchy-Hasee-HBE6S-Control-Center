@@ -11,6 +11,8 @@ import "PortsLogic.js" as PortsLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // Exposed to PanelContent: immediate refresh and read-failure state.
+  property var probeRef: probe
 
   // The page's own sample of the machine, from its own collector. The page
   // reads its port and socket data from here; `pp` stays for panel-level
@@ -23,6 +25,7 @@ import "PortsLogic.js" as PortsLogic
 
   PortsProbe {
     id: probe
+    intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3
     page: pageRoot
     panel: pageRoot.pp
   }

@@ -40,6 +40,21 @@ PanelKeyCatcher {
 
   onCloseRequested: owner.close()
   onTabRequested: function(direction) { owner.switchPanel(direction) }
+
+  // The probe of the page on screen, found by the visible page root that
+  // publishes one. Used for an immediate re-read and the read-failure line.
+  readonly property var currentProbe: {
+    var t = owner.tab
+    for (var i = 0; i < column.children.length; i++) {
+      var c = column.children[i]
+      if (c && c.probeRef && c.visible) return c.probeRef
+    }
+    return null
+  }
+
+  function refreshCurrentPage() {
+    if (currentProbe && typeof currentProbe.refreshNow === "function") currentProbe.refreshNow()
+  }
   onMoveRequested: function(dx, dy) {
     if (dy !== 0) scrollRows(dy * Style.space(48))
   }
@@ -125,7 +140,7 @@ PanelKeyCatcher {
         // showing there.
         Text {
           textFormat: Text.PlainText
-          visible: owner.readFailed
+          visible: owner.readFailed || (currentProbe !== null && currentProbe.readFailed)
           text: i18n.t("panel.readFailed")
           color: owner.urgent
           font.family: owner.fontFamily

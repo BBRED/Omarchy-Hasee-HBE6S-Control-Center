@@ -12,6 +12,8 @@ import "CpuLogic.js" as CpuLogic
   property var panel
   readonly property var pp: panel ?? PanelStub.stub()
   property var keyCatcher
+  // Exposed to PanelContent: immediate refresh and read-failure state.
+  property var probeRef: probe
 
   // Page-owned collector: this page's slice of the machine, sampled only
   // while the page is visible and the panel is open.
@@ -30,6 +32,7 @@ import "CpuLogic.js" as CpuLogic
 
   CpuProbe {
     id: probe
+    intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3
     active: pageRoot.visible && pageRoot.pp.opened === true
     onStatsChanged: {
       var next = CpuLogic.appendLoadSample(pageRoot.loadHistory, pageRoot.stats)
