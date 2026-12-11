@@ -302,7 +302,7 @@ Item {
         MarkSlot {
             panel: root
           widest: "100%"
-          text: root.mark.memoryShown ? root.percent(root.memory.usage) : ""
+          text: root.mark.memoryShown && root.memory ? root.percent(root.memory.usage) : ""
           color: Model.level(root.memory ? root.memory.usage : null, 75, 90) >= 2 ? root.urgent : root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
