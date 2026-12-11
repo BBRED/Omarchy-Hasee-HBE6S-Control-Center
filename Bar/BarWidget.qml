@@ -149,8 +149,10 @@ Item {
     tooltipText: strings.t("panel.title")
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
+        // The bar's own readout and the open panel's page are separate
+        // collectors: refresh both, or the click leaves one of them stale.
+        probe.refresh()
         if (root.panel && typeof root.panel.refreshAll === "function") root.panel.refreshAll()
-        else probe.refresh()
       } else if (root.panel && typeof root.panel.toggle === "function") root.panel.toggle()
     }
 
