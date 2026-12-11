@@ -25,6 +25,69 @@ Column {
   spacing: Style.space(8)
   visible: pageRoot.pp.tab === 9
 
+        // ---------- Control center: thermal modes and fan full speed ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: pageRoot.pp.tab === 9 && pageRoot.pp.ecWritable
+
+          PanelSectionHeader {
+            text: strings.t("cc.title")
+            foreground: pageRoot.pp.foreground
+            fontFamily: pageRoot.pp.fontFamily
+          }
+
+          GroupBox {
+              panel: panel
+            width: parent.width
+
+            Row {
+              id: modeRow
+              width: parent.width
+              spacing: Style.space(6)
+
+              readonly property real cellWidth: (width - spacing * 2) / 3
+
+              Repeater {
+                model: [1, 2, 3]
+                Button {
+                  required property var modelData
+                  width: modeRow.cellWidth
+                  height: Style.spacing.controlHeight
+                  text: modelData === 1 ? strings.t("cc.office")
+                    : modelData === 2 ? strings.t("cc.gaming") : strings.t("cc.turbo")
+                  fontSize: Style.font.bodySmall
+                  foreground: pageRoot.pp.foreground
+                  fontFamily: pageRoot.pp.fontFamily
+                  bordered: true
+                  active: pageRoot.pp.ec && pageRoot.pp.ec.mode === modelData
+                  enabled: modelData !== 3 || (pageRoot.pp.ec && pageRoot.pp.ec.power === 3)
+                  opacity: enabled ? 1 : 0.4
+                  tooltipText: modelData === 3 ? strings.t("cc.turboNeedsAc") : ""
+                  onClicked: pageRoot.pp.setThermalMode(modelData)
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: pageRoot.pp.ec && pageRoot.pp.ec.power !== 3
+              text: strings.t("cc.turboNeedsAc")
+              color: Commons.Util.alpha(pageRoot.pp.foreground, 0.55)
+              font.family: pageRoot.pp.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            ToggleRow {
+                panel: panel
+              label: strings.t("cc.fanfull")
+              value: !!pageRoot.pp.ec && pageRoot.pp.ec.fanfull
+              onToggled: pageRoot.pp.toggleFanFull()
+            }
+          }
+        }
+
         Column {
           width: parent.width
           spacing: Style.space(8)
