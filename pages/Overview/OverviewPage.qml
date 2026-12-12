@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -40,6 +41,29 @@ import "OverviewLogic.js" as OverviewLogic
   readonly property bool netFallbackVisible: !pageRoot.stats || !pageRoot.stats.net || !pageRoot.stats.net.interfaces || pageRoot.stats.net.interfaces.length === 0
   readonly property string netFallbackValue: pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.rxKb : null) + " / "
     + pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.txKb : null)
+  // 显卡模式(方案 C 只读显示): 读取 AMI HybridGraphicsVariable 的第 5 个字节。
+  // 读不受固件写保护影响; 写已被 SMM 锁死, 切换只能进 BIOS。
+  property string muxModeText: ""
+  Process {
+    id: muxProbe
+    command: ["od", "-An", "-tu1",
+      "/sys/firmware/efi/efivars/HybridGraphicsVariable-b2b7c21f-1786-4a64-be69-16cef7647331"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var f = this.text.trim().split(/[\s]+/)
+        // efivar 前四字节是属性; 第 5 字节(数据第 1 字节)是模式
+        pageRoot.muxModeText = (f.length >= 5 && f[4] === "1") ? "混合模式" : "独显直连"
+      }
+    }
+  }
+  Timer {
+    interval: 10000
+    running: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: muxProbe.running = true
+  }
+
   property bool ready: false
   Component.onCompleted: pageRoot.ready = true
           width: parent.width
@@ -90,6 +114,21 @@ import "OverviewLogic.js" as OverviewLogic
                 split: pageRoot.stats && pageRoot.stats.gpu && pageRoot.stats.gpu.temp !== null ? pageRoot.pp.degree(pageRoot.stats.gpu.temp) : ""
                 fraction: fill(pageRoot.stats && pageRoot.stats.gpu ? pageRoot.stats.gpu.usage : null, 100)
               }
+            }
+          }
+
+          // 显卡模式(只读): 从固件变量读出, 满行展示。
+          CardBox {
+              panel: panel
+            width: parent.width
+            visible: pageRoot.muxModeText !== ""
+
+            Meter {
+                panel: panel
+              label: "显卡模式"
+              value: pageRoot.muxModeText
+              split: "切换需进 BIOS"
+              fraction: pageRoot.muxModeText === "混合模式" ? 0.5 : 1
             }
           }
 
