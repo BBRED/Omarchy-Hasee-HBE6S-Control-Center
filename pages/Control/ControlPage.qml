@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -22,6 +23,27 @@ Column {
     id: probe
     intervalSec: pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3
     active: pageRoot.visible && pageRoot.pp.opened === true
+  }
+
+  // 显卡模式(只读): 读 AMI HybridGraphicsVariable; 写被 SMM 锁死, 切换只能进 BIOS。
+  property string muxModeText: ""
+  Process {
+    id: muxProbe
+    command: ["od", "-An", "-tu1",
+      "/sys/firmware/efi/efivars/HybridGraphicsVariable-b2b7c21f-1786-4a64-be69-16cef7647331"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var f = this.text.trim().split(/[\s]+/)
+        pageRoot.muxModeText = (f.length >= 5 && f[4] === "1") ? "混合模式" : "独显直连"
+      }
+    }
+  }
+  Timer {
+    interval: 10000
+    running: pageRoot.visible && pageRoot.pp.opened === true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: muxProbe.running = true
   }
 
   width: parent.width
@@ -160,6 +182,17 @@ Column {
                   onClicked: pageRoot.pp.setDisplayMode(modelData === 0 ? "standard" : (modelData === 1 ? "eye" : "night"))
                 }
               }
+            }
+
+            Button {
+              width: parent.width
+              height: Style.spacing.controlHeight
+              text: "显卡模式: " + (pageRoot.muxModeText === "" ? "未知" : pageRoot.muxModeText) + "(切换需进 BIOS)"
+              fontSize: Style.font.bodySmall
+              foreground: pageRoot.pp.foreground
+              fontFamily: pageRoot.pp.fontFamily
+              bordered: true
+              enabled: false
             }
 
             Button {
