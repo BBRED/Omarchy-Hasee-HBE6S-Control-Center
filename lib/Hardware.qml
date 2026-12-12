@@ -10,6 +10,7 @@ Item {
   height: 0
 
   property var killQueue: []
+  property var ecQueue: []
   property var pendingLight: null
   property int burstLeft: 0
 
@@ -112,11 +113,16 @@ Item {
     p.running = true
   }
 
-  function sendEcCommand(name) {
-    if (ecCmdProc.running) return
-    ecCmdProc.command = ["bash", panel.ecCommandPath, name]
+  function drainEcCommand() {
+    if (ecCmdProc.running || hardwareRoot.ecQueue.length === 0) return
+    ecCmdProc.command = ["bash", panel.ecCommandPath, hardwareRoot.ecQueue.shift()]
     ecCmdProc.running = true
     refreshBurst()
+  }
+
+  function sendEcCommand(name) {
+    hardwareRoot.ecQueue.push(name)
+    drainEcCommand()
   }
 
   function setThermalMode(mode) {
@@ -161,7 +167,10 @@ Item {
 
   Process {
     id: ecCmdProc
-    onExited: function(exitCode) { refreshBurst() }
+    onExited: function(exitCode) {
+      refreshBurst()
+      Qt.callLater(drainEcCommand)
+    }
   }
 
   Process {

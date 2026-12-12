@@ -534,7 +534,8 @@ ec_state() {
         ((.cpu.pl2 // "null") | tostring),
         ((.cpu.maxPerfPct // "null") | tostring),
         ((.cpu.noTurbo // "null") | tostring),
-        ((.cpu.epp // "null") | tostring)
+        ((.cpu.epp // "null") | tostring),
+        ((.igpu // null) | tojson)
       ] | map(tostring) | @tsv' "$candidate" 2>/dev/null && return 0
   done
   return 1
@@ -1514,12 +1515,21 @@ procs_json() { # cores, as the CPU cap needs them
   # expensive part of a poll and no one is looking at them while the panel
   # is closed.
   [[ ${HASEE_SKIP:-} == *procs* || -n ${HASEE_SKIP_PROCS:-} ]] && { printf '[]'; return 0; }
-  local stats sockets gpu
+  local stats sockets gpu igpu_clients
   proc_cores=$1
   stats=$(proc_stats) || { printf '[]'; return 0; }
   sockets=$(proc_sockets) || sockets=""
   gpu=$(proc_gpu_usage) || gpu=""
-  printf '%s\n' "$stats" | awk -F"$sep" -v sep="$sep" -v sockets="$sockets" -v gpu="$gpu" '
+  # The iGPU client PIDs come from the root bridge, the same place the iGPU
+  # summary does. A self-test can inject a comma-separated list directly.
+  if [[ -n ${SYSSTAT_IGPU_CLIENTS+x} ]]; then
+    igpu_clients=$SYSSTAT_IGPU_CLIENTS
+  else
+    igpu_clients=$(printf '%s' "${b_igpu:-null}" | jq -r \
+      'if type == "object" and (.clientPids | type == "array")
+         then (.clientPids | map(tostring) | join(",")) else "" end' 2>/dev/null) || igpu_clients=""
+  fi
+  printf '%s\n' "$stats" | awk -F"$sep" -v sep="$sep" -v sockets="$sockets" -v gpu="$gpu" -v igpu="$igpu_clients" '
     function jnum(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ ? v : "null" }
     # The process name is machine-owned text: markup, quotes, backslashes and
     # unprintable bytes go, exactly as plain() cleans hardware names.
@@ -1545,6 +1555,9 @@ procs_json() { # cores, as the CPU cap needs them
         split(ga[i], f, sep)
         gsm[f[1]] = f[2]
       }
+      n = split(igpu, ia, ",")
+      for (i = 1; i <= n; i++)
+        if (ia[i] != "") igcl[ia[i]] = 1
       printf "["
       first = 1
     }
@@ -1555,8 +1568,9 @@ procs_json() { # cores, as the CPU cap needs them
       sm = (pid in gsm) ? gsm[pid] : ""
       if (!first) printf ","
       first = 0
-      printf "{\"pid\":%d,\"name\":\"%s\",\"cpu\":%s,\"gpu\":%s,\"memMb\":%s,\"memPct\":%s,\"ports\":\"%s\",\"netUpKb\":%s,\"netDownKb\":%s}", \
-        pid, clean($5), jnum($2), jnum(sm), jnum($3), jnum($4), ports, jnum(sup[pid]), jnum(sdown[pid])
+      printf "{\"pid\":%d,\"name\":\"%s\",\"cpu\":%s,\"gpu\":%s,\"igpu\":%s,\"memMb\":%s,\"memPct\":%s,\"ports\":\"%s\",\"netUpKb\":%s,\"netDownKb\":%s}", \
+        pid, clean($5), jnum($2), jnum(sm), (pid in igcl ? "true" : "false"), \
+        jnum($3), jnum($4), ports, jnum(sup[pid]), jnum(sdown[pid])
     }
     END { printf "]\n" }
   '
@@ -1707,7 +1721,10 @@ self_test() {
   # control-center fields.
   cat > "$tmp/state" <<JSON
 {"mode":3,"power":3,"fanfull":1,"aou":0,"cpuFan":2301,"gpuFan":2321,
- "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},"ts":1}
+ "cpuTemp":59,"gpuTemp":48,"fanMode":"max","oc":{"core":100,"mem":400},
+ "igpu":{"usage":12.5,"temp":50,"memUsedMb":135,"memStolenMb":60,
+         "clients":3,"topClients":["Hyprland"],"displays":["eDP-1"],
+         "activePipes":1,"freq":400,"freqMax":1650,"power":8.4},"ts":1}
 JSON
   out=$(HASEE_EC_STATE="$tmp/state" HASEE_EC_PUBLISHED="$tmp/none" XDG_RUNTIME_DIR="$tmp/none" bash "$0")
   assert "$out" '.fan.rpm == 2301 and .fan.role == "cpu"' "the CPU fan did not come from the bridge state"
@@ -1717,6 +1734,10 @@ JSON
     "the control-center fields did not come from the bridge state"
   assert "$out" '.ec.oc == {"core":100,"mem":400}' \
     "GPU offsets did not reach the payload"
+  assert "$out" '.igpu.usage == 12.5 and .igpu.clients == 3 and .igpu.displays[0] == "eDP-1"' \
+    "iGPU counters did not reach the payload"
+  assert "$out" '.igpu.power == 8.4' \
+    "iGPU package power did not reach the payload"
 
   # A state file with junk must not invent a fan or a mode.
   printf '{"mode":9,"cpuFan":"x","gpuFan":null}\n' > "$tmp/state-junk"
@@ -1912,6 +1933,7 @@ MEM
     SYSSTAT_MEMINFO="$tmp/meminfo" SYSSTAT_PROC_ROOT="$tmp/procx" \
     SYSSTAT_CLK_TCK=100 SYSSTAT_NOW_NS="$page_now" \
     XDG_RUNTIME_DIR="$tmp/pages" HASEE_EC_STATE="$tmp/none" HASEE_EC_PUBLISHED="$tmp/none" \
+    SYSSTAT_IGPU_CLIENTS="1010" \
     bash "$0") || fail "the fixture run exited non-zero"
   assert "$out" '(.disk | type) == "object" and (.disk.drives | length) == 3' \
     "the drive list did not hold the three whole drives"
@@ -1964,6 +1986,10 @@ MEM
     "a process name with markup or parentheses lost its text"
   assert "$out" '[.procs[] | select(.pid == 1010)][0].gpu == 42' \
     "the per-process GPU figure did not join on pid"
+  assert "$out" '[.procs[] | select(.pid == 1010)][0].igpu == true' \
+    "the iGPU client flag did not join on pid"
+  assert "$out" '[.procs[] | select(.pid == 1011)][0].igpu == false' \
+    "a process without an iGPU client was marked as one"
   assert "$out" '[.procs[] | select(.pid == 200)][0].gpu == null' \
     "a dash in the process monitor must stay no reading"
   assert "$out" '.procs | all((.pid | type) == "number" and (.cpu | type) == "number" and (.memMb | type) == "number" and (.memPct | type) == "number")' \
@@ -2050,8 +2076,9 @@ main() {
   local package_w freq_cur freq_max pl1 pl2 no_turbo max_perf_pct epp
   local gvendor gname gutil gtemp gfan gpower gused gtotal
   local frpm flabel fmode frpm2 fmode2 fan2_json musage mused mtotal ec_reader_ok battery display
+  local igpu_json b_igpu
   local state_line ec_json ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-    ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp
+    ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp b_igpu
   local mavail mcached mbuffers mswaptotal mswapused mswapusage
 
   # --skip names the groups this poll does not need; the bar's polls pass the
@@ -2061,13 +2088,13 @@ main() {
 
   # The bridge state is read once here: the CPU envelope and the fans both
   # need it.
-  if want ec; then state_line=$(ec_state) || state_line=""; else state_line=""; fi
+  if want ec || want igpu; then state_line=$(ec_state) || state_line=""; else state_line=""; fi
   ec_mode=null ec_power=null ec_fanfull=null ec_aou=null ec_oc=null ec_lighting=null
   ec_cpu_fan="" ec_gpu_fan="" ec_fan_mode=""
-  b_power=null b_pl1=null b_pl2=null b_pct=null b_noturbo=null b_epp=null
+  b_power=null b_pl1=null b_pl2=null b_pct=null b_noturbo=null b_epp=null b_igpu=null
   if [[ -n $state_line ]]; then
     IFS=$'\t' read -r ec_mode ec_power ec_fanfull ec_aou ec_cpu_fan ec_gpu_fan \
-      ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp <<<"$state_line"
+      ec_fan_mode ec_oc ec_lighting b_power b_pl1 b_pl2 b_pct b_noturbo b_epp b_igpu <<<"$state_line"
   fi
 
   # One record carries the bar figure and the per-core list, because both come
@@ -2131,6 +2158,13 @@ main() {
       "$(json_num "$(norm "$gpdeflim")")" \
       "$(json_num "$(norm "$gpmaxlim")")")
   fi
+  fi
+
+  # Intel iGPU counters come from the root bridge (debugfs is root-only) and
+  # are only reported to a poll that actually draws them.
+  igpu_json="null"
+  if want igpu && [[ -n ${b_igpu:-} && ${b_igpu:0:1} == '{' ]]; then
+    igpu_json=$b_igpu
   fi
 
   fan_json="null"
@@ -2204,8 +2238,8 @@ main() {
   local ec_fan=false
   if want fan && [[ $fan_json == null ]] && ec_fan_hint; then ec_fan=true; fi
 
-  printf '{"cpu":%s,"gpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ports":%s,"ts":%s}\n' \
-    "$cpu_json" "$gpu_json" "$fan_json" "$fan2_json" "$ec_json" \
+  printf '{"cpu":%s,"gpu":%s,"igpu":%s,"fan":%s,"fan2":%s,"ec":%s,"ecFan":%s,"ecReader":%s,"battery":%s,"display":%s,"memory":%s,"disk":%s,"net":%s,"procs":%s,"ports":%s,"ts":%s}\n' \
+    "$cpu_json" "$gpu_json" "$igpu_json" "$fan_json" "$fan2_json" "$ec_json" \
     "$ec_fan" \
     "$ec_reader_ok" \
     "$battery" "$display" "$mem_json" "$disk_json" "$net_json" "$procs_json" "$ports_json" "$(date +%s)"

@@ -88,6 +88,16 @@ function readDrives(drives) {
   return out
 }
 
+function readStringList(list, limit) {
+  var values = []
+  if (!Array.isArray(list)) return values
+  for (var i = 0; i < list.length && values.length < limit; i++) {
+    var text = plain(list[i]).slice(0, 32)
+    if (text && values.indexOf(text) === -1) values.push(text)
+  }
+  return values
+}
+
 // The mounted filesystems the disk page lists, one row per device as the
 // collector already deduped them. A mount point is a path from the machine, so
 // it goes through plain() before any Text or tooltip sees it.
@@ -137,6 +147,9 @@ function readProcs(procs, cores) {
       // SM utilisation from the driver's process monitor, null when the
       // driver does not list the pid.
       gpu: num(p.gpu, 0, 100),
+      // The i915 driver publishes no per-client busy percentage; the root
+      // bridge can only tell us which pids hold an iGPU client.
+      igpu: p.igpu === true,
       memMb: num(p.memMb, 0, 1e7),
       memPct: num(p.memPct, 0, 100),
       // The ports the process listens on, comma separated.
@@ -247,6 +260,7 @@ function parseStats(raw) {
   var out = {
     cpu: { usage: null, temp: null, load: [], cores: null },
     gpu: null,
+    igpu: null,
     fan: null,
     fan2: null,
     ec: null,
@@ -296,6 +310,31 @@ function parseStats(raw) {
       freqMax: num(gpu.freqMax, 0, 10000),
       powerDefLimit: num(gpu.powerDefLimit, 0, 1000),
       powerMaxLimit: num(gpu.powerMaxLimit, 0, 1000)
+    }
+  }
+
+  // iGPU figures are optional: the bridge is what can read i915 debugfs, and
+  // the overview only draws this card in hybrid mode.
+  var igpu = data.igpu
+  if (igpu && typeof igpu === "object") {
+    out.igpu = {
+      usage: num(igpu.usage, 0, 100),
+      temp: num(igpu.temp, -40, 150),
+      tempMax: num(igpu.tempMax, -40, 150),
+      memUsedMb: num(igpu.memUsedMb, 0, 1e6),
+      memStolenMb: num(igpu.memStolenMb, 0, 1e6),
+      clients: num(igpu.clients, 0, 10000),
+      topClients: readStringList(igpu.topClients, 3),
+      clientPids: Array.isArray(igpu.clientPids)
+        ? igpu.clientPids.filter(function(p) { return typeof p === "number" }).slice(0, 64)
+        : [],
+      displays: readStringList(igpu.displays, 4),
+      activePipes: num(igpu.activePipes, 0, 8),
+      freq: num(igpu.freq, 0, 10000),
+      freqMax: num(igpu.freqMax, 0, 10000),
+      // Package-wide watts: the GT shares the die with the CPU, so no
+      // GT-only sensor exists to report a truer number.
+      power: num(igpu.power, 0, 1000)
     }
   }
 

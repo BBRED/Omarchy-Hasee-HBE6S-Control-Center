@@ -25,16 +25,28 @@ Column {
     active: pageRoot.visible && pageRoot.pp.opened === true
   }
 
-  // 显卡模式(只读): 读 AMI HybridGraphicsVariable; 写被 SMM 锁死, 切换只能进 BIOS。
+  // 显卡模式: 读厂商的 SaSetup 字节 (0xB1/0xB7)。Linux 运行时不能写这个
+  // 变量, 所以切换交给 root 助手排一次 UEFI Shell 启动; 重启才生效。
+  property string muxMode: ""
   property string muxModeText: ""
+  property string muxPending: ""
+  readonly property string muxPendingText: muxPending === "mux-direct"
+    ? strings.t("display.muxDirect") : strings.t("display.muxHybrid")
   Process {
     id: muxProbe
-    command: ["od", "-An", "-tu1",
-      "/sys/firmware/efi/efivars/HybridGraphicsVariable-b2b7c21f-1786-4a64-be69-16cef7647331"]
+    command: ["od", "-An", "-v", "-tu1",
+      "/sys/firmware/efi/efivars/SaSetup-72c5e28c-7783-43a1-8767-fad73fccafa4"]
     stdout: StdioCollector {
       onStreamFinished: {
         var f = this.text.trim().split(/[\s]+/)
-        pageRoot.muxModeText = (f.length >= 5 && f[4] === "1") ? "混合模式" : "独显直连"
+        var mode = ""
+        if (f.length > 187) {
+          if (f[181] === "1" && f[187] === "0") mode = "direct"
+          else if (f[181] === "4" && f[187] === "2") mode = "hybrid"
+        }
+        pageRoot.muxMode = mode
+        pageRoot.muxModeText = mode === "direct" ? strings.t("display.muxDirect")
+          : mode === "hybrid" ? strings.t("display.muxHybrid") : strings.t("display.muxUnknown")
       }
     }
   }
@@ -48,13 +60,13 @@ Column {
 
   width: parent.width
   spacing: Style.space(8)
-  visible: pageRoot.pp.tab === 9
+  visible: pageRoot.pp.tab === 10
 
         // ---------- Control center: thermal modes and fan full speed ----------
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 9 && pageRoot.pp.ecWritable
+          visible: pageRoot.pp.tab === 10 && pageRoot.pp.ecWritable
 
           PanelSectionHeader {
             text: strings.t("cc.title")
@@ -116,7 +128,7 @@ Column {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 9 && ControlLogic.gpuOverclockVisible(pageRoot.stats)
+          visible: pageRoot.pp.tab === 10 && ControlLogic.gpuOverclockVisible(pageRoot.stats)
 
           PanelSectionHeader {
             text: strings.t("panel.gpu")
@@ -147,7 +159,7 @@ Column {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 9
+          visible: pageRoot.pp.tab === 10
 
           PanelSectionHeader {
             text: strings.t("display.title")
@@ -184,15 +196,48 @@ Column {
               }
             }
 
+            Text {
+              width: parent.width
+              text: strings.t("display.muxCurrent").arg(pageRoot.muxModeText)
+              color: Commons.Util.alpha(pageRoot.pp.foreground, 0.75)
+              font.family: pageRoot.pp.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
             Button {
               width: parent.width
               height: Style.spacing.controlHeight
-              text: "显卡模式: " + (pageRoot.muxModeText === "" ? "未知" : pageRoot.muxModeText) + "(切换需进 BIOS)"
+              text: pageRoot.muxPending !== "" ? strings.t("display.muxCancel")
+                : pageRoot.muxMode === "direct" ? strings.t("display.muxToHybrid")
+                : pageRoot.muxMode === "hybrid" ? strings.t("display.muxToDirect")
+                : strings.t("display.muxUnknown")
               fontSize: Style.font.bodySmall
               foreground: pageRoot.pp.foreground
               fontFamily: pageRoot.pp.fontFamily
               bordered: true
-              enabled: false
+              enabled: pageRoot.pp.ecWritable && pageRoot.muxMode !== ""
+              tooltipText: pageRoot.pp.ecWritable ? "" : strings.t("panel.noFanEc")
+              onClicked: {
+                if (pageRoot.muxPending !== "") {
+                  pageRoot.pp.sendEcCommand("mux-cancel")
+                  pageRoot.muxPending = ""
+                  return
+                }
+                var next = pageRoot.muxMode === "direct" ? "mux-hybrid" : "mux-direct"
+                pageRoot.muxPending = next
+                pageRoot.pp.sendEcCommand(next)
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: pageRoot.muxPending !== ""
+              text: strings.t("display.muxPendingLine").arg(pageRoot.muxPendingText)
+              color: pageRoot.pp.urgent
+              font.family: pageRoot.pp.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
 
             Button {

@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -41,29 +40,6 @@ import "OverviewLogic.js" as OverviewLogic
   readonly property bool netFallbackVisible: !pageRoot.stats || !pageRoot.stats.net || !pageRoot.stats.net.interfaces || pageRoot.stats.net.interfaces.length === 0
   readonly property string netFallbackValue: pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.rxKb : null) + " / "
     + pageRoot.pp.rateKb(pageRoot.stats && pageRoot.stats.net ? pageRoot.stats.net.txKb : null)
-  // 显卡模式(方案 C 只读显示): 读取 AMI HybridGraphicsVariable 的第 5 个字节。
-  // 读不受固件写保护影响; 写已被 SMM 锁死, 切换只能进 BIOS。
-  property string muxModeText: ""
-  Process {
-    id: muxProbe
-    command: ["od", "-An", "-tu1",
-      "/sys/firmware/efi/efivars/HybridGraphicsVariable-b2b7c21f-1786-4a64-be69-16cef7647331"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var f = this.text.trim().split(/[\s]+/)
-        // efivar 前四字节是属性; 第 5 字节(数据第 1 字节)是模式
-        pageRoot.muxModeText = (f.length >= 5 && f[4] === "1") ? "混合模式" : "独显直连"
-      }
-    }
-  }
-  Timer {
-    interval: (pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3) * 1000
-    running: pageRoot.visible && pageRoot.panel !== null && pageRoot.panel.opened
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: muxProbe.running = true
-  }
-
   property bool ready: false
   Component.onCompleted: pageRoot.ready = true
           width: parent.width
@@ -80,7 +56,8 @@ import "OverviewLogic.js" as OverviewLogic
             fontFamily: pageRoot.pp.fontFamily
           }
 
-          // The processor and the GPU share one row, each in its own card.
+          // Processor and memory share the first row; the two GPUs share the
+          // next one, integrated on the left and discrete on the right.
           Row {
             width: parent.width
             spacing: Style.space(8)
@@ -102,9 +79,48 @@ import "OverviewLogic.js" as OverviewLogic
             }
 
             CardBox {
-                id: gpuCard
+                id: memCard
                 panel: panel
               width: (parent.width - parent.spacing) / 2
+              visible: pageRoot.stats !== null && pageRoot.stats.memory !== null
+                && pageRoot.stats.memory.usage !== null
+
+              Meter {
+                  panel: panel
+                label: strings.t("panel.memory")
+                value: pageRoot.stats && pageRoot.stats.memory && pageRoot.stats.memory.usage !== null ? pageRoot.pp.percent(pageRoot.stats.memory.usage) : ""
+                split: memoryText()
+                fraction: fill(pageRoot.stats && pageRoot.stats.memory ? pageRoot.stats.memory.usage : null, 100)
+              }
+            }
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+
+            CardBox {
+                id: igpuCard
+                panel: panel
+              width: visible && pageRoot.stats && pageRoot.stats.gpu
+                ? (parent.width - parent.spacing) / 2 : parent.width
+              visible: pageRoot.stats !== null && pageRoot.stats.igpu !== null
+
+              Meter {
+                  panel: panel
+                label: strings.t("panel.igpu")
+                value: pageRoot.stats && pageRoot.stats.igpu && pageRoot.stats.igpu.usage !== null ? pageRoot.pp.percent(pageRoot.stats.igpu.usage) : ""
+                split: pageRoot.stats && pageRoot.stats.igpu && pageRoot.stats.igpu.temp !== null ? pageRoot.pp.degree(pageRoot.stats.igpu.temp) : ""
+                fraction: fill(pageRoot.stats && pageRoot.stats.igpu ? pageRoot.stats.igpu.usage : null, 100)
+                fillColor: heatColor(pageRoot.stats && pageRoot.stats.igpu ? pageRoot.stats.igpu.temp : null, 80, 90)
+              }
+            }
+
+            CardBox {
+                id: gpuCard
+                panel: panel
+              width: visible && pageRoot.stats && pageRoot.stats.igpu
+                ? (parent.width - parent.spacing) / 2 : parent.width
               visible: pageRoot.stats !== null && pageRoot.stats.gpu !== null
 
               Meter {
@@ -114,21 +130,6 @@ import "OverviewLogic.js" as OverviewLogic
                 split: pageRoot.stats && pageRoot.stats.gpu && pageRoot.stats.gpu.temp !== null ? pageRoot.pp.degree(pageRoot.stats.gpu.temp) : ""
                 fraction: fill(pageRoot.stats && pageRoot.stats.gpu ? pageRoot.stats.gpu.usage : null, 100)
               }
-            }
-          }
-
-          // 显卡模式(只读): 从固件变量读出, 满行展示。
-          CardBox {
-              panel: panel
-            width: parent.width
-            visible: pageRoot.muxModeText !== ""
-
-            Meter {
-                panel: panel
-              label: "显卡模式"
-              value: pageRoot.muxModeText
-              split: "切换需进 BIOS"
-              fraction: pageRoot.muxModeText === "混合模式" ? 0.5 : 1
             }
           }
 
@@ -164,30 +165,23 @@ import "OverviewLogic.js" as OverviewLogic
             }
           }
 
-          CardBox {
-              panel: panel
-            width: parent.width
-            visible: pageRoot.stats !== null && pageRoot.stats.memory !== null
-              && pageRoot.stats.memory.usage !== null
-
-            Meter {
-                panel: panel
-              label: strings.t("panel.memory")
-              value: pageRoot.stats && pageRoot.stats.memory && pageRoot.stats.memory.usage !== null ? pageRoot.pp.percent(pageRoot.stats.memory.usage) : ""
-              split: memoryText()
-              fraction: fill(pageRoot.stats && pageRoot.stats.memory ? pageRoot.stats.memory.usage : null, 100)
-            }
-          }
-
           // Every physical drive by name and size, with that drive's own
           // read / write rate. The filesystem usage lives on the disk page.
-          Repeater {
-            model: pageRoot.stats && pageRoot.stats.disk && pageRoot.stats.disk.drives ? pageRoot.stats.disk.drives : []
+          // Two drives share a row; further drives wrap onto the next one.
+          Grid {
+            width: parent.width
+            columns: 2
+            spacing: Style.space(8)
+            readonly property real cellWidth: (width - spacing) / 2
 
-            CardBox {
-                panel: panel
-              id: driveBlock
-              required property var modelData
+            Repeater {
+              model: pageRoot.stats && pageRoot.stats.disk && pageRoot.stats.disk.drives ? pageRoot.stats.disk.drives : []
+
+              CardBox {
+                  panel: panel
+                id: driveBlock
+                width: parent.cellWidth
+                required property var modelData
 
               // Series are kept on the root: delegates are rebuilt each poll.
               readonly property var ioHistory: pageRoot.driveIoHistory[driveBlock.modelData.name] || []
@@ -203,12 +197,20 @@ import "OverviewLogic.js" as OverviewLogic
                   + (driveBlock.modelData.sizeGb !== null ? " \u00b7 " + strings.t("values.gb").arg(numbered(driveBlock.modelData.sizeGb, 0)) : "")
                   + (driveBlock.modelData.tempC !== null && driveBlock.modelData.tempC !== undefined
                     ? " \u00b7 " + pageRoot.pp.celsius(driveBlock.modelData.tempC) : "")
-                value: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
-                  ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
-                    + (driveBlock.mount.usage !== null ? " \u00b7 " + pageRoot.pp.percent(driveBlock.mount.usage) : "")
-                  : "\u2014"
+                value: driveBlock.mount && driveBlock.mount.usage !== null
+                  ? pageRoot.pp.percent(driveBlock.mount.usage) : ""
                 fraction: driveBlock.mount && typeof driveBlock.mount.usage === "number"
                   ? driveBlock.mount.usage / 100 : 0
+              }
+
+              // Used / total on its own row: two cards share a line, so the
+              // meter's label and value must not fight for the same space.
+              StatRow {
+                  panel: panel
+                width: parent.width
+                label: driveBlock.mount && driveBlock.mount.usedGb !== null && driveBlock.mount.totalGb !== null
+                  ? strings.t("values.gbPair").arg(numbered(driveBlock.mount.usedGb, 1)).arg(numbered(driveBlock.mount.totalGb, 1))
+                  : ""
               }
 
               // This drive's own read and write rates with coloured arrows:
@@ -222,16 +224,17 @@ import "OverviewLogic.js" as OverviewLogic
               }
 
               // Read (green) and write (amber) over the last samples.
-              LineChart {
-                  panel: panel
-                width: parent.width
-                visible: driveBlock.ioHistory.length > 1
-                series: driveBlock.ioHistory.length > 1
-                  ? [driveBlock.ioHistory.map(function(sample) { return sample[0] }),
-                     driveBlock.ioHistory.map(function(sample) { return sample[1] })]
-                  : []
-                colours: [pageRoot.pp.readColour, pageRoot.pp.writeColour]
-                floor: 1
+                LineChart {
+                    panel: panel
+                  width: parent.width
+                  visible: driveBlock.ioHistory.length > 1
+                  series: driveBlock.ioHistory.length > 1
+                    ? [driveBlock.ioHistory.map(function(sample) { return sample[0] }),
+                       driveBlock.ioHistory.map(function(sample) { return sample[1] })]
+                    : []
+                  colours: [pageRoot.pp.readColour, pageRoot.pp.writeColour]
+                  floor: 1
+                }
               }
             }
           }

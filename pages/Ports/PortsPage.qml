@@ -33,7 +33,7 @@ import "PortsLogic.js" as PortsLogic
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 11
+          visible: pageRoot.pp.tab === 12
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

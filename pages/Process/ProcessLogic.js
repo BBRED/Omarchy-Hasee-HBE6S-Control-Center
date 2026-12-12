@@ -40,7 +40,7 @@ function displayRows(sourceRows, grouped, expanded) {
     for (var i = 0; i < rows.length; i++) {
       var p = rows[i]
       out.push({ key: "p" + p.pid, isGroup: false, count: 1, pid: p.pid,
-        name: p.name, cpu: p.cpu, gpu: p.gpu, memMb: p.memMb,
+        name: p.name, cpu: p.cpu, gpu: p.gpu, igpu: p.igpu === true, memMb: p.memMb,
         ports: p.ports, netUpKb: p.netUpKb, netDownKb: p.netDownKb })
     }
     return out
@@ -52,13 +52,14 @@ function displayRows(sourceRows, grouped, expanded) {
     var g = groups[q.name]
     if (!g) {
       g = groups[q.name] = { key: "g:" + q.name, isGroup: true, count: 0,
-        pid: -1, name: q.name, cpu: null, gpu: null, memMb: null,
+        pid: -1, name: q.name, cpu: null, gpu: null, igpu: false, memMb: null,
         ports: [], netUpKb: null, netDownKb: null }
       order.push(g)
     }
     g.count += 1
     if (q.cpu !== null) g.cpu = (g.cpu === null ? 0 : g.cpu) + q.cpu
     if (q.gpu !== null) g.gpu = (g.gpu === null ? 0 : g.gpu) + q.gpu
+    if (q.igpu === true) g.igpu = true
     if (q.memMb !== null) g.memMb = (g.memMb === null ? 0 : g.memMb) + q.memMb
     if (q.netUpKb !== null) g.netUpKb = (g.netUpKb === null ? 0 : g.netUpKb) + q.netUpKb
     if (q.netDownKb !== null) g.netDownKb = (g.netDownKb === null ? 0 : g.netDownKb) + q.netDownKb
@@ -77,7 +78,7 @@ function displayRows(sourceRows, grouped, expanded) {
         var c = rows[m]
         if (c.name !== grp.name) continue
         out.push({ key: "p" + c.pid, isGroup: false, count: 1, pid: c.pid,
-          name: c.name, cpu: c.cpu, gpu: c.gpu, memMb: c.memMb,
+          name: c.name, cpu: c.cpu, gpu: c.gpu, igpu: c.igpu === true, memMb: c.memMb,
           ports: c.ports, netUpKb: c.netUpKb, netDownKb: c.netDownKb })
       }
     }

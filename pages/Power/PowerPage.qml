@@ -26,7 +26,7 @@ Column {
 
   width: parent.width
   spacing: Style.space(8)
-  visible: pageRoot.pp.tab === 8
+  visible: pageRoot.pp.tab === 9
 
   // ---------- Battery (extracted from components/PanelContent.qml) ----------
   Column {

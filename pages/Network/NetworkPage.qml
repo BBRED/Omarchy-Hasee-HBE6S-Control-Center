@@ -32,7 +32,7 @@ import "NetworkLogic.js" as NetworkLogic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 5
+          visible: pageRoot.pp.tab === 6
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

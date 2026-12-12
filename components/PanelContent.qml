@@ -25,7 +25,7 @@ PanelKeyCatcher {
   // j/k and the arrow keys scroll the open page. The process table scrolls
   // inside its own list; every other page scrolls the card itself.
   function scrollRows(delta) {
-    if (owner.tab === 6) {
+    if (owner.tab === 7) {
       // The process page owns its table; its ListView is published as
       // procListRef because ids from page files are not visible here.
       var pl = processPage.procListRef
@@ -164,16 +164,17 @@ PanelKeyCatcher {
         model: [
           { id: 0, label: i18n.t("tab.overview") },
           { id: 1, label: i18n.t("tab.cpu") },
-          { id: 2, label: i18n.t("tab.gpu") },
-          { id: 3, label: i18n.t("tab.memory") },
-          { id: 4, label: i18n.t("tab.disk") },
-          { id: 5, label: i18n.t("tab.network") },
-          { id: 6, label: i18n.t("tab.process") },
-          { id: 7, label: i18n.t("tab.keyboard") },
-          { id: 8, label: i18n.t("tab.power") },
-          { id: 9, label: i18n.t("tab.control") },
-          { id: 10, label: i18n.t("tab.settings") },
-          { id: 11, label: i18n.t("tab.ports") }
+          { id: 2, label: i18n.t("tab.igpu") },
+          { id: 3, label: i18n.t("tab.gpu") },
+          { id: 4, label: i18n.t("tab.memory") },
+          { id: 5, label: i18n.t("tab.disk") },
+          { id: 6, label: i18n.t("tab.network") },
+          { id: 7, label: i18n.t("tab.process") },
+          { id: 8, label: i18n.t("tab.keyboard") },
+          { id: 9, label: i18n.t("tab.power") },
+          { id: 10, label: i18n.t("tab.control") },
+          { id: 11, label: i18n.t("tab.settings") },
+          { id: 12, label: i18n.t("tab.ports") }
         ]
         Button {
           required property var modelData
@@ -207,10 +208,17 @@ PanelKeyCatcher {
       panel: owner
       keyCatcher: keyCatcher
     }
+    // ---------- IgpuPage ----------
+    IgpuPage {
+      width: parent.width
+      visible: owner.tab === 2
+      panel: owner
+      keyCatcher: keyCatcher
+    }
     // ---------- GpuPage ----------
     GpuPage {
       width: parent.width
-      visible: owner.tab === 2
+      visible: owner.tab === 3
       panel: owner
       keyCatcher: keyCatcher
     }
@@ -218,7 +226,7 @@ PanelKeyCatcher {
     // ---------- ControlPage ----------
     ControlPage {
       width: parent.width
-      visible: owner.tab === 9
+      visible: owner.tab === 10
       panel: owner
       keyCatcher: keyCatcher
     }
@@ -226,7 +234,7 @@ PanelKeyCatcher {
     // ---------- PowerPage ----------
     PowerPage {
       width: parent.width
-      visible: owner.tab === 8
+      visible: owner.tab === 9
       panel: owner
       keyCatcher: keyCatcher
     }
@@ -234,21 +242,21 @@ PanelKeyCatcher {
     // ---------- DiskPage ----------
     DiskPage {
       width: parent.width
-      visible: owner.tab === 4
+      visible: owner.tab === 5
       panel: owner
       keyCatcher: keyCatcher
     }
     // ---------- NetworkPage ----------
     NetworkPage {
       width: parent.width
-      visible: owner.tab === 5
+      visible: owner.tab === 6
       panel: owner
       keyCatcher: keyCatcher
     }
     // ---------- KeyboardPage ----------
     KeyboardPage {
       width: parent.width
-      visible: owner.tab === 7
+      visible: owner.tab === 8
       panel: owner
       keyCatcher: keyCatcher
     }
@@ -256,28 +264,28 @@ PanelKeyCatcher {
     ProcessPage {
       id: processPage
       width: parent.width
-      visible: owner.tab === 6
+      visible: owner.tab === 7
       panel: owner
       keyCatcher: keyCatcher
     }
     // ---------- PortsPage ----------
     PortsPage {
       width: parent.width
-      visible: owner.tab === 11
+      visible: owner.tab === 12
       panel: owner
       keyCatcher: keyCatcher
     }
     // ---------- SettingsPage ----------
     SettingsPage {
       width: parent.width
-      visible: owner.tab === 10
+      visible: owner.tab === 11
       panel: owner
       keyCatcher: keyCatcher
     }
     // ---------- MemoryPage ----------
     MemoryPage {
       width: parent.width
-      visible: owner.tab === 3
+      visible: owner.tab === 4
       panel: owner
       keyCatcher: keyCatcher
     }

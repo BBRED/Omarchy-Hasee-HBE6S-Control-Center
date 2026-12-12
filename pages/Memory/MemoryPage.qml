@@ -29,7 +29,7 @@ import "MemoryLogic.js" as MemoryLogic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 3
+          visible: pageRoot.pp.tab === 4
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

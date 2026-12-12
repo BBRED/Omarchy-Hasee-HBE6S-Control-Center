@@ -43,7 +43,7 @@ Item {
 
   readonly property string scriptPath: decodePath(Qt.resolvedUrl("../../service/sysstat"))
   readonly property string skip: {
-    var all = ["cpu", "gpu", "fan", "memory", "disk", "net", "battery", "display", "ec", "procs", "ports"]
+    var all = ["cpu", "gpu", "igpu", "fan", "memory", "disk", "net", "battery", "display", "ec", "procs", "ports"]
     var skip = []
     for (var i = 0; i < all.length; i++)
       if (groups.indexOf(all[i]) === -1) skip.push(all[i])

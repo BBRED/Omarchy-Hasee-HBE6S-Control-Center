@@ -26,7 +26,7 @@ import "KeyboardLogic.js" as Logic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 7 && pageRoot.pp.ec !== null
+          visible: pageRoot.pp.tab === 8 && pageRoot.pp.ec !== null
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

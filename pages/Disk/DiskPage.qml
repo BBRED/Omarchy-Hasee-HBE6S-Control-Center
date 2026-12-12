@@ -32,7 +32,7 @@ import "DiskLogic.js" as DiskLogic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 4
+          visible: pageRoot.pp.tab === 5
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

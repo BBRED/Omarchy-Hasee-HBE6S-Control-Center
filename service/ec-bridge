@@ -25,7 +25,9 @@ driver, and the command bytes below are taken from its ECManager.cs:
 What it publishes, every interval, to /run/Hasee-HBE6S-Control-Center/state (0644):
 
     {"ts":..., "mode":2, "power":3, "fanfull":0, "aou":0,
-     "cpuFan":2301, "gpuFan":2321, "cpuTemp":59, "gpuTemp":48, "fanMode":"auto"}
+     "cpuFan":2301, "gpuFan":2321, "cpuTemp":59, "gpuTemp":48, "fanMode":"auto",
+     "cpu":{...}, "igpu":{"usage":0.3,"temp":50,"memUsedMb":135,
+                            "clients":3,"displays":["eDP-1"],"freq":400}}
 
 and the two fan lines the older reader published, so nothing regresses.
 
@@ -62,10 +64,14 @@ This runs as root (the port needs it), so it does nothing else.
 """
 
 import argparse
+import glob
 import json
 import os
+import re
 import signal
+import subprocess
 import sys
+import tempfile
 import time
 
 SEL = 0x6C
@@ -79,8 +85,28 @@ UNLOCK_TEMP = 0xDD
 MODE_OFFICE, MODE_GAMING, MODE_TURBO = 1, 2, 3
 POWER_ADAPTER = 3
 
+# The graphics MUX is not an EC mailbox write. The vendor control center
+# (SysInfo.dll!SetDisGraphics / SetInteGraphics) changes two bytes in the
+# firmware variable SaSetup and reboots. Linux cannot write that variable
+# after ExitBootServices (efivarfs returns EPERM even as root), so the bridge
+# stages a one-shot UEFI Shell startup.nsh and BootNext instead. These are
+# still fixed file names: no content from the panel is interpreted as code.
+SASETUP_GUID = "72C5E28C-7783-43A1-8767-FAD73FCCAFA4"
+SASETUP_VAR = "SaSetup-" + SASETUP_GUID.lower()
+SASETUP_PATH = "/sys/firmware/efi/efivars/" + SASETUP_VAR
+MUX_PENDING_PATH = "/var/lib/Hasee-HBE6S-Control-Center/mux-pending"
+MUX_DIRECT = "mux-direct"
+MUX_HYBRID = "mux-hybrid"
+MUX_MODES = {
+    MUX_DIRECT: (0x01, 0x00),   # SetDisGraphics: 内屏接独显
+    MUX_HYBRID: (0x04, 0x02),   # SetInteGraphics: 内屏接核显
+}
+
 # name -> (kind, argument). File-name protocol: no parsing, no arguments.
 COMMANDS = {
+    MUX_DIRECT: ("mux", MUX_DIRECT),
+    MUX_HYBRID: ("mux", MUX_HYBRID),
+    "mux-cancel": ("muxcancel", None),
     "mode-1": ("mode", MODE_OFFICE),
     "mode-2": ("mode", MODE_GAMING),
     "mode-3": ("mode", MODE_TURBO),
@@ -309,6 +335,74 @@ def write_atomic(path, text, mode=0o644):
     os.replace(tmp, path)
 
 
+def efi_system_partition():
+    """The ESP is /boot here, /boot/efi on most other Ubuntu-style installs."""
+    for candidate in ("/boot/efi", "/boot", "/efi"):
+        if os.path.isdir(os.path.join(candidate, "EFI")):
+            return candidate
+    raise RuntimeError("EFI System Partition not mounted")
+
+
+def shell_boot_number():
+    """Find the firmware's built-in UEFI Shell Boot#### entry."""
+    out = subprocess.run(["efibootmgr"], capture_output=True, text=True,
+                         timeout=10, check=True).stdout
+    for line in out.splitlines():
+        if "UEFI Shell" not in line:
+            continue
+        token = line.split()[0]           # Boot0003*
+        digits = token[4:].rstrip("*")
+        if digits.isdigit():
+            return digits.zfill(4)
+    raise RuntimeError("no UEFI Shell boot entry found")
+
+
+def read_sasetup():
+    with open(SASETUP_PATH, "rb") as f:
+        raw = f.read()
+    if len(raw) < 4 + 0xB8:
+        raise RuntimeError(f"SaSetup is too short ({len(raw)} bytes)")
+    return raw
+
+
+def stage_mux(name):
+    """Stage SaSetup + BootNext for the next boot. Nothing changes yet."""
+    b1, b7 = MUX_MODES[name]
+    raw = read_sasetup()
+    payload = bytearray(raw[4:])
+    if payload[0xB1] == b1 and payload[0xB7] == b7:
+        return True                      # already the requested mode
+    payload[0xB1] = b1
+    payload[0xB7] = b7
+    esp = efi_system_partition()
+    script = (
+        f"setvar SaSetup -guid {SASETUP_GUID} =H{payload.hex().upper()}\n"
+        "rm fs0:\\startup.nsh\n"
+        "reset\n"
+    ).replace("\n", "\r\n")
+    write_atomic(os.path.join(esp, "startup.nsh"), script)
+    subprocess.run(["efibootmgr", "--bootnext", shell_boot_number()],
+                   capture_output=True, timeout=10, check=True)
+    os.makedirs(os.path.dirname(MUX_PENDING_PATH), exist_ok=True)
+    write_atomic(MUX_PENDING_PATH, name + "\n")
+    return True
+
+
+def cancel_staged_mux():
+    """Undo a pending switch: no shell script, no BootNext."""
+    try:
+        os.unlink(os.path.join(efi_system_partition(), "startup.nsh"))
+    except FileNotFoundError:
+        pass
+    try:
+        os.unlink(MUX_PENDING_PATH)
+    except FileNotFoundError:
+        pass
+    subprocess.run(["efibootmgr", "--delete-bootnext"],
+                   capture_output=True, timeout=10, check=False)
+    return True
+
+
 RAPL_DIR = "/sys/class/powercap/intel-rapl/intel-rapl:0"
 PSTATE_DIR = "/sys/devices/system/cpu/intel_pstate"
 
@@ -365,6 +459,179 @@ class PowerInfo:
                 out["cpuPower"] = round(d_energy / d_time / 1000000, 1)
         if energy is not None:
             self._last = (energy, now)
+        return out
+
+
+IGPU_DEBUG = "/sys/kernel/debug/dri/0000:00:02.0"
+# The GT has no power sensor of its own. RAPL's package counter is the only
+# wattage the kernel publishes for a die that shares CPU and iGPU, so the
+# panel labels this figure as package power rather than pretending it is GT-only.
+PACKAGE_ENERGY = "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj"
+
+
+class IgpuInfo:
+    """Read-only view of the Intel iGPU behind the internal display.
+
+    i915 exposes its useful counters only in debugfs, which is root-only, so
+    the bridge reads them and publishes the small summary the panel needs.
+    Nothing here writes to the GPU or to firmware.
+    """
+
+    ENGINE = re.compile(r"^([a-z][a-z0-9_]*)$")
+    RUNTIME = re.compile(r"^Runtime:\s*(\d+)ms$")
+
+    def __init__(self, debug=IGPU_DEBUG, hwmon="/sys/class/hwmon", drm="/sys/class/drm",
+                 energy=PACKAGE_ENERGY):
+        self.debug = debug
+        self.hwmon = hwmon
+        self.drm = drm
+        self.energy = energy
+        self._last = None
+        self._last_energy = None
+
+    def _read(self, name):
+        try:
+            with open(os.path.join(self.debug, name)) as f:
+                return f.read()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _plain(value):
+        return re.sub(r"[^A-Za-z0-9._-]", "", str(value))[:32]
+
+    def _temp(self):
+        # Raptor Lake has no separate iGPU sensor: the GT shares the package
+        # die with the CPU, so the package sensor is the honest figure here.
+        # Return (reading, max) in degrees C; max is null when the chip has no
+        # published limit for that sensor.
+        for path in glob.glob(os.path.join(self.hwmon, "hwmon*", "temp*_input")):
+            try:
+                with open(path[:-5] + "label") as f:
+                    label = f.read().strip().lower()
+            except Exception:
+                continue
+            if "package" not in label and "soc" not in label:
+                continue
+            try:
+                with open(path) as f:
+                    value = round(int(f.read().strip()) / 1000)
+            except Exception:
+                continue
+            limit = None
+            try:
+                with open(path[:-5] + "max") as f:
+                    limit = round(int(f.read().strip()) / 1000)
+            except Exception:
+                pass
+            return value, limit
+        return None, None
+
+    def read(self):
+        temp, temp_max = self._temp()
+        out = {
+            "usage": None, "temp": temp, "tempMax": temp_max,
+            "memUsedMb": None, "memStolenMb": None,
+            "clients": None, "topClients": [], "clientPids": [],
+            "displays": [], "activePipes": None,
+            "freq": None, "freqMax": None, "power": None,
+        }
+
+        # i915_engine_info lists each engine's cumulative Runtime in ms. The
+        # delta over one bridge interval is the busiest share of the engines.
+        text = self._read("i915_engine_info")
+        busy = 0
+        engines = 0
+        if text:
+            current = False
+            for line in text.splitlines():
+                line = line.strip()
+                if self.ENGINE.match(line):
+                    engines += 1
+                    current = True
+                    continue
+                if current and line.startswith("Runtime:"):
+                    match = self.RUNTIME.match(line)
+                    if match:
+                        busy += int(match.group(1))
+                    current = False
+        now = time.monotonic()
+        try:
+            with open(self.energy) as f:
+                energy = int(f.read().strip())
+        except Exception:
+            energy = None
+        if energy is not None and self._last_energy is not None:
+            d_energy = energy - self._last_energy[0]
+            d_time = now - self._last_energy[1]
+            # A wrapped or reset counter is not a reading.
+            if d_energy > 0 and d_time > 0.05:
+                out["power"] = round(d_energy / d_time / 1000000, 1)
+        if energy is not None:
+            self._last_energy = (energy, now)
+
+        if engines and self._last is not None and now > self._last[1]:
+            delta = busy - self._last[0]
+            elapsed = now - self._last[1]
+            if delta >= 0:
+                share = delta / (elapsed * 1000 * engines) * 100
+                out["usage"] = round(min(100.0, share), 1)
+        self._last = (busy, now) if engines else None
+
+        objects = self._read("i915_gem_objects")
+        if objects:
+            match = re.search(r"(\d+) shrinkable \[[^\]]*\] objects,\s*(\d+) bytes", objects)
+            if match:
+                out["memUsedMb"] = round(int(match.group(2)) / 1048576, 1)
+            match = re.search(r"stolen-system:\s*total:0x([0-9a-fA-F]+)", objects)
+            if match:
+                out["memStolenMb"] = round(int(match.group(1), 16) / 1048576, 1)
+
+        clients = self._read("clients")
+        if clients:
+            seen = set()
+            pids = []
+            for line in clients.splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 2 or not parts[1].isdigit():
+                    continue
+                name = self._plain(parts[0])
+                if name:
+                    seen.add((parts[1], name))
+                if parts[1] not in pids:
+                    pids.append(parts[1])
+            out["clients"] = len(seen)
+            out["clientPids"] = [int(pid) for pid in pids[:64]]
+            counts = {}
+            for _, name in seen:
+                counts[name] = counts.get(name, 0) + 1
+            out["topClients"] = [name for name, _ in
+                                  sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]]
+
+        display = self._read("i915_display_info")
+        if display:
+            out["activePipes"] = len(re.findall(r"uapi: enable=yes, active=yes", display))
+            for name in re.findall(r"\[CONNECTOR:\d+:([^\]]+)\]", display):
+                name = self._plain(name)
+                if not name or name in out["displays"]:
+                    continue
+                try:
+                    with open(os.path.join(self.drm, f"card2-{name}", "status")) as f:
+                        connected = f.read().strip() == "connected"
+                except Exception:
+                    connected = False
+                if connected:
+                    out["displays"].append(name)
+            out["displays"] = out["displays"][:4]
+
+        freq = self._read("i915_frequency_info")
+        if freq:
+            match = re.search(r"Current freq:\s*(\d+)\s*MHz", freq)
+            if match:
+                out["freq"] = int(match.group(1))
+            match = re.search(r"Max freq:\s*(\d+)\s*MHz", freq)
+            if match:
+                out["freqMax"] = int(match.group(1))
         return out
 
 
@@ -640,7 +907,7 @@ def parse_light_request(raw):
 
 class Bridge:
     def __init__(self, ec, state_dir, inbox, interval, ec_ram="/sys/kernel/debug/ec/ec0/io",
-                 nvml=None, light=None, power=None, persist_dir=None):
+                 nvml=None, light=None, power=None, igpu=None, persist_dir=None):
         self.ec = ec
         self.state_dir = state_dir
         self.inbox = inbox
@@ -648,6 +915,7 @@ class Bridge:
         self.ec_ram = ec_ram
         self.nvml = nvml if nvml is not None else Nvml()
         self.power = power if power is not None else PowerInfo()
+        self.igpu = igpu if igpu is not None else IgpuInfo()
         self.light = light if light is not None else Lighting()
         self.last = {}
         self.winlock_path = os.path.join(state_dir, "winlock")
@@ -676,6 +944,10 @@ class Bridge:
         self.light_effects = self.load_effects()
         self.saved_lighting = self.load_saved()
         self.light_restored = False
+        # Dependency hooks, overridden by the self-test so it never touches
+        # firmware variables, the EFI boot order or the run state.
+        self.stage_mux = stage_mux
+        self.cancel_staged_mux = cancel_staged_mux
 
     def load_effects(self):
         """zone -> selected effect. The firmware cannot report it, so it is kept
@@ -829,6 +1101,7 @@ class Bridge:
             state["fanMode"] = fan_mode_from_ec_ram(self.ec_ram)
             state["oc"] = self.nvml.offsets()
             state["cpu"] = self.power.read()
+            state["igpu"] = self.igpu.read()
             self.polls += 1
             # Zones are read on demand (the panel asks when it opens, and a set
             # reads back what it wrote), never on a timer: every read is a
@@ -891,7 +1164,11 @@ class Bridge:
                 continue
             kind, value = action
             try:
-                if kind == "mode":
+                if kind == "mux":
+                    ok = self.stage_mux(value)
+                elif kind == "muxcancel":
+                    ok = self.cancel_staged_mux()
+                elif kind == "mode":
                     ok = self.ec.set_mode(value)
                 elif kind == "fanfull":
                     ok = self.ec.set_fan_full(value)
@@ -1060,10 +1337,36 @@ class Bridge:
             if not ok:
                 break         # latched: do not send the remaining zones
 
+    def finish_staged_mux(self):
+        """Clear the one-shot shell script once its target mode is live."""
+        try:
+            with open(MUX_PENDING_PATH) as f:
+                name = f.read().strip()
+            want = MUX_MODES.get(name)
+            if want is None:
+                return
+            raw = read_sasetup()
+            if (raw[4 + 0xB1], raw[4 + 0xB7]) != want:
+                return                    # reboot has not happened yet
+            try:
+                os.unlink(os.path.join(efi_system_partition(), "startup.nsh"))
+            except FileNotFoundError:
+                pass
+            subprocess.run(["efibootmgr", "--delete-bootnext"],
+                           capture_output=True, timeout=10, check=False)
+            os.unlink(MUX_PENDING_PATH)
+        except FileNotFoundError:
+            return
+        except Exception:
+            pass                          # efivarfs/ESP not ready yet: retry next boot
+
     def run(self, stop=None):
         # The inbox is checked often (a click should feel immediate) while the
         # published state keeps its own, slower cadence.
         os.makedirs(self.state_dir, exist_ok=True)
+        # A completed MUX switch leaves startup.nsh behind only if the shell's
+        # own `rm` was skipped; clear it once the new value is visible.
+        self.finish_staged_mux()
         # The keyboard page's last config goes back to the controller before
         # the first poll, so the lights come up as the user left them.
         self.restore_lighting()
@@ -1139,6 +1442,10 @@ def self_test():
     check(COMMANDS["kbdled-on"] == ("kbdled", True), "keyboard-light mapping")
     check(COMMANDS["light-off"] == ("light", False), "lighting master switch")
     check(COMMANDS["light-refresh"][0] == "lightrefresh", "lighting refresh")
+    check(COMMANDS["mux-direct"] == ("mux", "mux-direct"), "MUX direct mapping")
+    check(COMMANDS["mux-hybrid"] == ("mux", "mux-hybrid"), "MUX hybrid mapping")
+    check(MUX_MODES["mux-direct"] == (1, 0) and MUX_MODES["mux-hybrid"] == (4, 2),
+          "vendor SaSetup byte values")
     check("light-reset" not in COMMANDS, "the controller reset is not exposed")
     check(Lighting.PACE >= 0.4, "lighting reports are paced")
     check(hasattr(Lighting, "set_power"), "the zone power mask is available")
@@ -1199,8 +1506,62 @@ def self_test():
         Bridge.restore_lighting(stub)   # already restored, must be a no-op
         check(("kbdled", 30) not in calls, "restore runs once")
 
+    # iGPU counters are read from fixtures, never from this machine's debugfs.
+    with tempfile.TemporaryDirectory() as tmp:
+        debug = os.path.join(tmp, "dri")
+        hwmon = os.path.join(tmp, "hwmon", "hwmon0")
+        os.makedirs(debug)
+        os.makedirs(hwmon)
+        def fixture(name, text):
+            with open(os.path.join(debug, name), "w") as f:
+                f.write(text)
+        fixture("i915_engine_info", "rcs0\n\tRuntime: 1000ms\nbcs0\n\tRuntime: 0ms\n")
+        fixture("i915_gem_objects",
+                "2 shrinkable [0 free] objects, 2097152 bytes\n"
+                "system: total:0x0000000100000000 bytes\n"
+                "stolen-system: total:0x0000000000200000 bytes\n")
+        fixture("clients",
+                "             command  tgid dev master a   uid  name id\n"
+                "           Hyprland  1748   2   y    y  1000   unset 21\n"
+                "          orca-ide  1886 129   n    n  1000   unset 28\n")
+        fixture("i915_display_info",
+                "[CRTC:152:pipe A]:\n\tuapi: enable=yes, active=yes\n"
+                "\t\t[CONNECTOR:512:eDP-1]\n")
+        fixture("i915_frequency_info", "Current freq: 400 MHz\nMax freq: 1650 MHz\n")
+        with open(os.path.join(hwmon, "temp1_input"), "w") as f:
+            f.write("50000\n")
+        with open(os.path.join(hwmon, "temp1_max"), "w") as f:
+            f.write("95000\n")
+        with open(os.path.join(tmp, "energy_uj"), "w") as f:
+            f.write("1000000\n")
+        with open(os.path.join(hwmon, "temp1_label"), "w") as f:
+            f.write("Package id 0\n")
+        os.makedirs(os.path.join(tmp, "drm", "card2-eDP-1"))
+        with open(os.path.join(tmp, "drm", "card2-eDP-1", "status"), "w") as f:
+            f.write("connected\n")
+        igpu = IgpuInfo(debug=debug, hwmon=os.path.join(tmp, "hwmon"),
+                        drm=os.path.join(tmp, "drm"),
+                        energy=os.path.join(tmp, "energy_uj"))
+        igpu._last = (0, time.monotonic() - 1.0)
+        igpu._last_energy = (0, time.monotonic() - 1.0)
+        reading = igpu.read()
+        check(reading["temp"] == 50 and reading["tempMax"] == 95,
+              "iGPU package temperature and limit read")
+        check(reading["usage"] is not None and 49 <= reading["usage"] <= 51,
+              "iGPU engine busy percentage computed")
+        check(reading["memUsedMb"] == 2.0 and reading["memStolenMb"] == 2.0,
+              "iGPU GEM and stolen memory read")
+        check(reading["clients"] == 2 and reading["topClients"] == ["Hyprland", "orca-ide"]
+              and reading["clientPids"] == [1748, 1886],
+              "iGPU client list and PIDs read")
+        check(reading["displays"] == ["eDP-1"] and reading["activePipes"] == 1,
+              "iGPU display outputs read")
+        check(reading["freq"] == 400 and reading["freqMax"] == 1650,
+              "iGPU clocks read")
+        check(reading["power"] is not None and 0.5 <= reading["power"] <= 2.0,
+              "iGPU package power computed")
+
     # Inbox handling: a known name is consumed, an unknown one is dropped.
-    import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         inbox = os.path.join(tmp, "cmd")
         os.makedirs(inbox)
@@ -1253,10 +1614,17 @@ def self_test():
         nvml = StubNvml()
         light = StubLight()
         bridge = Bridge(ec, tmp, inbox, 1.0, ec_ram="/nonexistent", nvml=nvml, light=light)
+        staged = []
+        bridge.stage_mux = lambda name: staged.append(name) or True
+        bridge.cancel_staged_mux = lambda: True
+        bridge.finish_staged_mux = lambda: None
         port.writes.clear()
+        bridge.drain_inbox()
+        open(os.path.join(inbox, "mux-hybrid"), "w").close()
         bridge.drain_inbox()
         check(os.listdir(inbox) == [], "inbox drained")
         check(any(w == (CMD, 1) for w in port.writes), "mode-1 wrote the mode")
+        check(staged == ["mux-hybrid"], "MUX command staged")
         bridge.publish()
         with open(os.path.join(tmp, "state")) as f:
             published = json.load(f)

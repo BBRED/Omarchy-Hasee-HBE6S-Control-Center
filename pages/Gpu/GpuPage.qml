@@ -28,7 +28,7 @@ import "GpuLogic.js" as GpuLogic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 2
+          visible: pageRoot.pp.tab === 3
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

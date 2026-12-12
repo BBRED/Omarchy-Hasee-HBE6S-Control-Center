@@ -26,7 +26,7 @@ import "SettingsLogic.js" as SettingsLogic
 
           width: parent.width
           spacing: Style.space(8)
-          visible: pageRoot.pp.tab === 10
+          visible: pageRoot.pp.tab === 11
 
           PanelSeparator { foreground: pageRoot.pp.foreground }
 

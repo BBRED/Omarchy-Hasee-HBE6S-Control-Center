@@ -27,7 +27,7 @@ import "ProcessLogic.js" as ProcessLogic
   id: procColumn
           width: parent.width
           spacing: Style.space(6)
-          visible: procColumn.pp.tab === 6
+          visible: procColumn.pp.tab === 7
 
   // The page-owned collector: processes and listening ports only, and
   // only while this page is visible with the panel open.
@@ -50,11 +50,12 @@ import "ProcessLogic.js" as ProcessLogic
           }
 
           // The column widths of the table, shared by the header and the rows:
-          // name, CPU, GPU, memory, ports, download, upload, then the kill
-          // button. The process page widens the card to fit them.
+          // name, CPU, GPU, iGPU, memory, ports, download, upload, then the
+          // kill button. The process page widens the card to fit them.
           readonly property real nameWidth: Style.space(84)
           readonly property real cpuWidth: Style.space(56)
           readonly property real gpuWidth: Style.space(56)
+          readonly property real igpuWidth: Style.space(56)
           readonly property real memWidth: Style.space(68)
           readonly property real portWidth: Style.space(120)
           readonly property real downWidth: Style.space(80)
@@ -77,6 +78,7 @@ import "ProcessLogic.js" as ProcessLogic
             name: function(p) { return p.name.toLowerCase() },
             cpu: function(p) { return p.cpu === null ? -1 : p.cpu },
             gpu: function(p) { return p.gpu === null ? -1 : p.gpu },
+            igpu: function(p) { return p.igpu === true ? 1 : 0 },
             mem: function(p) { return p.memMb === null ? -1 : p.memMb },
             ports: function(p) { return p.ports !== "" ? 1 : 0 },
             down: function(p) { return p.netDownKb === null ? -1 : p.netDownKb },
@@ -150,6 +152,7 @@ import "ProcessLogic.js" as ProcessLogic
               pid: p.pid, name: p.name,
               cpu: p.cpu === null ? -1 : p.cpu,
               gpu: p.gpu === null ? -1 : p.gpu,
+              igpu: p.igpu === true,
               memMb: p.memMb === null ? -1 : p.memMb,
               ports: p.ports,
               netUpKb: p.netUpKb === null ? -1 : p.netUpKb,
@@ -338,6 +341,7 @@ import "ProcessLogic.js" as ProcessLogic
                 { key: "name", label: strings.t("proc.colName"), width: procColumn.nameWidth, align: Text.AlignLeft },
                 { key: "cpu", label: strings.t("proc.colCpu"), width: procColumn.cpuWidth, align: Text.AlignRight },
                 { key: "gpu", label: strings.t("proc.colGpu"), width: procColumn.gpuWidth, align: Text.AlignRight },
+                { key: "igpu", label: strings.t("proc.colIgpu"), width: procColumn.igpuWidth, align: Text.AlignRight },
                 { key: "mem", label: strings.t("proc.colMem"), width: procColumn.memWidth, align: Text.AlignRight },
                 { key: "ports", label: strings.t("proc.colPorts"), width: procColumn.portWidth, align: Text.AlignLeft },
                 { key: "down", label: strings.t("proc.colDown"), width: procColumn.downWidth, align: Text.AlignRight },
@@ -430,6 +434,7 @@ import "ProcessLogic.js" as ProcessLogic
               required property string name
               required property real cpu
               required property real gpu
+              required property bool igpu
               required property real memMb
               required property string ports
               required property real netUpKb
@@ -536,6 +541,29 @@ import "ProcessLogic.js" as ProcessLogic
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     color: Commons.Util.alpha(procColumn.pp.foreground, 0.75)
+                    font.family: procColumn.pp.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Rectangle {
+                  width: procColumn.igpuWidth
+                  height: Style.space(22)
+                  radius: Style.space(4)
+                  color: Commons.Util.alpha(procColumn.pp.foreground, 0.05)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(procColumn.pp.foreground, 0.12)
+
+                  Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    textFormat: Text.PlainText
+                    text: procRow.igpu ? strings.t("proc.igpuUsing") : "\u2014"
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: procRow.igpu ? Commons.Color.accent
+                      : Commons.Util.alpha(procColumn.pp.foreground, 0.75)
                     font.family: procColumn.pp.fontFamily
                     font.pixelSize: Style.font.caption
                   }

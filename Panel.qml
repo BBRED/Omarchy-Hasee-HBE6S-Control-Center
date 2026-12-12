@@ -469,7 +469,7 @@ Panel {
       if (items[i] && items[i] !== root) items[i].tab = index
     }
     root.tab = index
-    if (root.tab === 7) root.sendEcCommand("light-refresh")
+    if (root.tab === 8) root.sendEcCommand("light-refresh")
   }
 
   // Installing or removing the fan reader is a one-time admin action, so it
@@ -507,8 +507,9 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): void { root.refreshAll() }
-    // Select a page by number: 0 overview, 1 CPU, 2 GPU, 3 memory, 4 disk,
-    // 5 network, 6 processes, 7 keyboard lighting, 8 power, 9 control center.
+    // Select a page by number: 0 overview, 1 CPU, 2 iGPU, 3 GPU, 4 memory,
+    // 5 disk, 6 network, 7 processes, 8 keyboard lighting, 9 power,
+    // 10 control center, 11 settings, 12 ports.
     // Selecting the keyboard page also asks the bridge for the zone values,
     // since reading them costs a report to the controller.
     // The settings page and a keybinding both go through these two.
@@ -517,7 +518,7 @@ Panel {
       return String(root.saveSetting("refreshIntervalSec", n))
     }
     function setTab(index: string): string {
-      root.setTabOnAll(Math.max(0, Math.min(11, parseInt(index, 10) || 0)))
+      root.setTabOnAll(Math.max(0, Math.min(12, parseInt(index, 10) || 0)))
       return String(root.tab)
     }
     function payload(): string { return probe.raw }
@@ -645,7 +646,7 @@ Panel {
     bar: root.bar
     open: root.opened && !root.floating
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(root.tab === 6 || root.tab === 11 ? 680 : 560))
+    contentWidth: panel.fittedContentWidth(Style.space(root.tab === 0 || root.tab === 7 || root.tab === 12 ? 680 : 560))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
     content: panelContent
   }

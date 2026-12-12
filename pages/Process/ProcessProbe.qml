@@ -3,10 +3,11 @@ import "../../components/common"
 
 // The process page's own collector around `service/sysstat`.
 //
-// It samples only the "procs" and "ports" groups, and only while the page it
-// belongs to is the one showing and the panel is open: a hidden page and a
-// closed panel never run this process. The parsed sample lands on `stats`,
-// which the page exposes to its own bindings.
+// It samples the "procs" group, the "ports" group and the iGPU client list
+// from the root bridge, and only while the page it belongs to is the one
+// showing and the panel is open: a hidden page and a closed panel never run
+// this process. The parsed sample lands on `stats`, which the page exposes to
+// its own bindings.
 PageProbe {
   id: probe
 
@@ -15,7 +16,7 @@ PageProbe {
   property Item page
   property var panel
 
-  groups: ["procs", "ports"]
+  groups: ["procs", "ports", "igpu"]
 
   active: page !== null && page.visible && panel !== null && panel.opened === true
 }

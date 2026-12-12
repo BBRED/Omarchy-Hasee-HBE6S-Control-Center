@@ -3,6 +3,7 @@ ControlPage 1.0 Control/ControlPage.qml
 CpuPage 1.0 Cpu/CpuPage.qml
 DiskPage 1.0 Disk/DiskPage.qml
 GpuPage 1.0 Gpu/GpuPage.qml
+IgpuPage 1.0 Igpu/IgpuPage.qml
 KeyboardPage 1.0 Keyboard/KeyboardPage.qml
 MemoryPage 1.0 Memory/MemoryPage.qml
 NetworkPage 1.0 Network/NetworkPage.qml
