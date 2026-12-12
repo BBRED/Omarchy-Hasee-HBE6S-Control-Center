@@ -39,7 +39,7 @@ Column {
     }
   }
   Timer {
-    interval: 10000
+    interval: (pageRoot.pp.pollSeconds > 0 ? pageRoot.pp.pollSeconds : 3) * 1000
     running: pageRoot.visible && pageRoot.pp.opened === true
     repeat: true
     triggeredOnStart: true
